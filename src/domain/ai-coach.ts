@@ -645,7 +645,7 @@ function hasOverrideChange(ch: AiCoachSlotChange): boolean {
 }
 
 function makeDraftSetId(slot: string, index: number): string {
-  return `s_${slot}_${index}_${Math.random().toString(36).slice(2, 6)}`
+  return `s_${slot}_${index}`
 }
 
 export function applyAiPatch(

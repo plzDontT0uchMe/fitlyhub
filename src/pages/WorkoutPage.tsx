@@ -44,7 +44,7 @@ interface WorkoutPageProps {
 }
 
 function makeSetId(slot: string, index: number): string {
-  return `s_${slot}_${index}_${Math.random().toString(36).slice(2, 6)}`
+  return `s_${slot}_${index}`
 }
 
 function parseOptionalNumber(raw: string): number | null {
@@ -239,7 +239,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
   const handleSetField = (
     slot: string,
-    setId: string,
+    setIdx: number,
     field: "weightKg" | "reps" | "rir",
     val: number | null,
   ) => {
@@ -249,8 +249,8 @@ export function WorkoutPage(props: WorkoutPageProps) {
         if (ex.slot !== slot) return ex
         return {
           ...ex,
-          sets: ex.sets.map((set) =>
-            set.id === setId ? { ...set, [field]: val } : set,
+          sets: ex.sets.map((set, idx) =>
+            idx === setIdx ? { ...set, [field]: val } : set,
           ),
         }
       }),
@@ -259,7 +259,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
   const handleStepSetWeight = (
     slot: string,
-    setId: string,
+    setIdx: number,
     delta: number,
     fallbackWeight: number | null,
   ) => {
@@ -269,8 +269,8 @@ export function WorkoutPage(props: WorkoutPageProps) {
         if (ex.slot !== slot) return ex
         return {
           ...ex,
-          sets: ex.sets.map((set) => {
-            if (set.id !== setId) return set
+          sets: ex.sets.map((set, idx) => {
+            if (idx !== setIdx) return set
             const base = set.weightKg ?? fallbackWeight ?? 0
             const next = Math.max(0, Math.round((base + delta) * 10) / 10)
             return { ...set, weightKg: next }
@@ -878,7 +878,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                           onClick={() =>
                             handleStepSetWeight(
                               slot,
-                              set.id,
+                              setIdx,
                               -step,
                               fallbackStepWeight,
                             )
@@ -893,7 +893,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                           placeholder={placeholderW}
                           value={set.weightKg}
                           onChange={(val) =>
-                            handleSetField(slot, set.id, "weightKg", val)
+                            handleSetField(slot, setIdx, "weightKg", val)
                           }
                         />
                         <button
@@ -903,7 +903,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                           onClick={() =>
                             handleStepSetWeight(
                               slot,
-                              set.id,
+                              setIdx,
                               step,
                               fallbackStepWeight,
                             )
@@ -919,7 +919,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                         placeholder={String(prevSet?.reps ?? range.min)}
                         value={set.reps}
                         onChange={(val) =>
-                          handleSetField(slot, set.id, "reps", val)
+                          handleSetField(slot, setIdx, "reps", val)
                         }
                       />
                       <NumericInput
@@ -929,7 +929,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                         placeholder="—"
                         value={set.rir}
                         onChange={(val) =>
-                          handleSetField(slot, set.id, "rir", val)
+                          handleSetField(slot, setIdx, "rir", val)
                         }
                       />
                       <button
