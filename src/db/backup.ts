@@ -14,7 +14,7 @@ export interface BackupImportError {
 export function serializeBackup(state: AppState): string {
   return JSON.stringify(
     {
-      app: "fullbody-pro",
+      app: "fitlyhub",
       exportedAt: new Date().toISOString(),
       ...state,
     },
@@ -24,7 +24,7 @@ export function serializeBackup(state: AppState): string {
 }
 
 export function downloadBackupFile(state: AppState): string {
-  const filename = `fullbody-pro-backup-${todayIsoDate()}.json`
+  const filename = `fitlyhub-backup-${todayIsoDate()}.json`
   const blob = new Blob([serializeBackup(state)], { type: "application/json" })
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
@@ -49,6 +49,14 @@ export function parseBackupJson(rawText: string): BackupImportResult | BackupImp
 
   if (!isPlainObject(parsed)) {
     return { ok: false, error: "Неверная структура файла бэкапа." }
+  }
+
+  if (
+    parsed.app !== undefined &&
+    parsed.app !== "fitlyhub" &&
+    parsed.app !== "fullbody-pro"
+  ) {
+    return { ok: false, error: "Неизвестный формат бэкапа (ожидается FitlyHub)." }
   }
 
   if (!isPlainObject(parsed.profiles)) {

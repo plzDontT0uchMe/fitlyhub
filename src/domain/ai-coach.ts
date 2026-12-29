@@ -94,6 +94,24 @@ export function buildAiCoachReport(input: BuildReportInput): string {
 
   const groupClasses = activities.filter((a) => a.type === "group_class").length
   const postureSessions = activities.filter((a) => a.type === "posture").length
+  const stepperActivities = activities.filter((a) => a.type === "stepper")
+  const stepperSessions = stepperActivities.length
+  const stepperTotalMin = Math.round(
+    stepperActivities.reduce((sum, a) => sum + (a.durationMin ?? 0), 0),
+  )
+  const stepperTotalKcal = Math.round(
+    stepperActivities.reduce((sum, a) => sum + (a.caloriesEst ?? 0), 0),
+  )
+  const stepperMinByDate = new Map<string, number>()
+  for (const act of stepperActivities) {
+    stepperMinByDate.set(
+      act.date,
+      (stepperMinByDate.get(act.date) ?? 0) + (act.durationMin ?? 0),
+    )
+  }
+  const stepperGoalDays = Array.from(stepperMinByDate.values()).filter(
+    (mins) => mins >= ps.stepperGoalMin,
+  ).length
   const stepsEntries = activities.filter((a) => a.type === "steps" && typeof a.steps === "number")
   const avgSteps =
     stepsEntries.length > 0
@@ -146,6 +164,9 @@ export function buildAiCoachReport(input: BuildReportInput): string {
   lines.push(`- **Суммарный тоннаж / подходы:** ${Math.round(totalTonnage)} кг · ${totalSets} рабочих подх.`)
   lines.push(
     `- **Доп. активность:** групповые ${groupClasses}, утренняя осанка ${postureSessions}${avgSteps !== null ? `, средние шаги ${avgSteps}/день` : ""}`,
+  )
+  lines.push(
+    `- **Степпер (план ${ps.stepperGoalMin} мин/день):** ${stepperSessions} сессий, суммарно ${stepperTotalMin} мин (${(stepperTotalMin / 60).toFixed(1)} ч), план дня закрыт в ${stepperGoalDays} дн., ~${stepperTotalKcal} ккал`,
   )
   lines.push("")
 

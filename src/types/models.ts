@@ -3,7 +3,7 @@ export type ThemeMode = "dark" | "light"
 export type DayKey = "A" | "B" | "C"
 export type LevelKey = "start" | "mid" | "goal"
 export type MeasureMode = "stage1" | "ideal"
-export type TabId = "workouts" | "calendar" | "body" | "coach" | "guide"
+export type TabId = "workouts" | "stepper" | "calendar" | "body" | "coach" | "guide"
 
 export type MuscleKey =
   | "abdominals"
@@ -160,7 +160,17 @@ export interface MeasurementEntry {
   values: MeasurementValues
 }
 
-export type ActivityType = "group_class" | "posture" | "steps" | "cardio"
+export type ActivityType = "stepper" | "group_class" | "posture" | "steps" | "cardio"
+
+export type StepperPace = "easy" | "normal" | "brisk"
+
+export interface ActiveStepperSession {
+  status: "running" | "paused"
+  startedAt: string
+  lastResumedAt: number | null
+  accumulatedSec: number
+  pace: StepperPace
+}
 
 export interface ActivityEntry {
   id: string
@@ -244,6 +254,8 @@ export interface ProfileState {
   measurements: MeasurementValues
   measurementsHistory: MeasurementEntry[]
   activities: ActivityEntry[]
+  stepperGoalMin: number
+  activeStepper: ActiveStepperSession | null
   nutritionOverride?: NutritionOverride
   weeklyFocus: string[]
   appliedPatches: AppliedPatchRecord[]

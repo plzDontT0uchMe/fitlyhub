@@ -1,7 +1,7 @@
 {
-  "name": "Full Body Pro — Дима и Женя",
-  "short_name": "Full Body Pro",
-  "description": "Офлайн-приложение для силовых тренировок, календаря, замеров и ИИ-тренера",
+  "name": "FitlyHub — Тренировки, Степпер и Замеры",
+  "short_name": "FitlyHub",
+  "description": "FitlyHub — офлайн-приложение для силовых тренировок, степпера, календаря, замеров и ИИ-тренера",
   "lang": "ru",
   "start_url": "./",
   "scope": "./",

@@ -19,6 +19,7 @@ import {
   recomputeWorkoutsPRs,
   syncMyWeightsFromLogs,
 } from "../domain/progression"
+import { getDailyStepperSummary } from "../domain/stepper"
 import type {
   ActiveWorkoutDraft,
   ActiveWorkoutExercise,
@@ -38,6 +39,7 @@ interface WorkoutPageProps {
   profileState: ProfileState
   targetWorkoutDate: string | null
   onClearTargetWorkoutDate: () => void
+  onOpenStepper: () => void
   onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
   onStartTimer: (seconds: number, label: string) => void
   onToast: (message: string) => void
@@ -593,6 +595,13 @@ export function WorkoutPage(props: WorkoutPageProps) {
   const levelLabel =
     ps.level === "start" ? "Старт" : ps.level === "mid" ? "3–6 мес" : "Цель"
 
+  const showStepperStrip =
+    ps.stepperGoalMin >= 45 || ps.activeStepper !== null || cfg.id === "zhenya"
+  const stepperToday = useMemo(
+    () => getDailyStepperSummary(ps.activities, todayIsoDate(), ps.stepperGoalMin),
+    [ps.activities, ps.stepperGoalMin],
+  )
+
   return (
     <section className="page active">
       {/* Day switcher */}
@@ -667,6 +676,40 @@ export function WorkoutPage(props: WorkoutPageProps) {
           ))}
         </div>
       </div>
+
+      {/* Daily stepper progress strip */}
+      {showStepperStrip && (
+        <div
+          className={`workout-stepper-strip ${stepperToday.goalReached ? "done" : ""}`}
+        >
+          <div className="workout-stepper-head">
+            <span className="workout-stepper-title">
+              🪜 Степпер сегодня:{" "}
+              <strong>
+                {stepperToday.completedMin} / {ps.stepperGoalMin} мин
+              </strong>
+              {ps.activeStepper && (
+                <span className="pill pill-ok">
+                  {ps.activeStepper.status === "running" ? "● идёт" : "⏸ пауза"}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={props.onOpenStepper}
+            >
+              Открыть →
+            </button>
+          </div>
+          <div className="workout-stepper-track">
+            <div
+              className={`workout-stepper-fill ${stepperToday.goalReached ? "done" : ""}`}
+              style={{ width: `${stepperToday.pct}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Weekly focus from AI Coach */}
       {ps.weeklyFocus.length > 0 && (

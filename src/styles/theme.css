@@ -139,20 +139,30 @@ textarea {
 }
 
 .brand-title {
-  font-size: 15px;
-  font-weight: 750;
-  letter-spacing: -0.01em;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.brand-sep {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.brand-name {
+  color: var(--accent);
 }
 
 .brand-sub {
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-pill {
@@ -1063,7 +1073,7 @@ textarea {
   cursor: pointer;
 }
 
-/* 5-tab Bottom Navigation */
+/* 6-tab Bottom Navigation */
 .bottom-nav {
   position: fixed;
   left: 0;
@@ -1074,11 +1084,12 @@ textarea {
   background: var(--surface);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   z-index: 50;
 }
 
 .nav-item {
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -1087,14 +1098,38 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  font-size: 10px;
+  padding: 0 2px;
+  font-size: 9.5px;
   font-weight: 650;
   cursor: pointer;
 }
 
 .nav-item .nav-ico {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 18px;
   line-height: 1;
+}
+
+.nav-lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-live-dot {
+  position: absolute;
+  top: -2px;
+  right: -6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--surface);
+  animation: stepper-pulse 1.5s ease-in-out infinite;
 }
 
 .nav-item.active {
@@ -2311,4 +2346,632 @@ textarea {
   to {
     transform: rotate(360deg);
   }
+}
+
+@keyframes stepper-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+/* Global Live Stepper Return Bar */
+.stepper-live-strip {
+  width: 100%;
+  border: 1px solid var(--green);
+  background: var(--green-soft);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  margin-bottom: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.stepper-live-strip.paused {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.stepper-live-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--green);
+  flex-shrink: 0;
+  animation: stepper-pulse 1.4s ease-in-out infinite;
+}
+
+.stepper-live-strip.paused .stepper-live-dot {
+  background: var(--amber);
+  animation: none;
+}
+
+.stepper-live-cta {
+  font-weight: 750;
+  color: var(--green);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stepper-live-strip.paused .stepper-live-cta {
+  color: var(--amber);
+}
+
+/* Compact Workout Page Stepper Strip */
+.workout-stepper-strip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin-bottom: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.workout-stepper-strip.done {
+  border-color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+}
+
+.workout-stepper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.workout-stepper-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.workout-stepper-title strong {
+  color: var(--text);
+}
+
+.workout-stepper-track {
+  height: 7px;
+  background: var(--surface-2);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.workout-stepper-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.workout-stepper-fill.done {
+  background: var(--green);
+}
+
+/* Calendar Stepper Highlight Button */
+.stepper-cal-btn {
+  grid-column: 1 / -1;
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-align: center;
+}
+
+/* Stepper Stand-Up Cockpit */
+.stepper-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.stepper-hero.goal-reached {
+  border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green-soft);
+}
+
+.stepper-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stepper-hero-title {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.stepper-hero-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.stepper-wake-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.stepper-wake-badge.active {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+}
+
+.stepper-ring-wrap {
+  position: relative;
+  width: 216px;
+  height: 216px;
+  margin: 2px auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stepper-ring-svg {
+  display: block;
+}
+
+.stepper-ring-track {
+  fill: none;
+  stroke: var(--surface-2);
+}
+
+.stepper-ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
+}
+
+.stepper-ring-fill.done {
+  stroke: var(--green);
+}
+
+.stepper-ring-center {
+  position: absolute;
+  inset: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+}
+
+.stepper-clock-main {
+  font-size: 40px;
+  font-weight: 850;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.stepper-clock-idle {
+  font-size: 38px;
+  font-weight: 850;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.stepper-clock-idle span {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.stepper-clock-unit {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.stepper-clock-sub {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-clock-rem {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--accent);
+}
+
+.stepper-clock-rem.done {
+  color: var(--green);
+}
+
+/* Pace Selector */
+.stepper-pace-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  background: var(--surface-2);
+  padding: 4px;
+  border-radius: 12px;
+}
+
+.stepper-pace-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 9px;
+  padding: 8px 4px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.stepper-pace-btn strong {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--text);
+}
+
+.stepper-pace-btn span {
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-pace-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stepper-pace-btn.active strong {
+  color: var(--accent);
+}
+
+/* Visual Cadence Pacer */
+.stepper-cadence {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+
+.cadence-foot {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 850;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.cadence-foot.beat {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  transform: scale(1.08);
+  box-shadow: 0 0 12px var(--accent-soft);
+}
+
+.stepper-hero.goal-reached .cadence-foot.beat {
+  background: var(--green);
+  border-color: var(--green);
+  color: #052e16;
+}
+
+.cadence-mid {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-cadence.running .cadence-mid {
+  color: var(--text);
+}
+
+/* Live Telemetry Cards */
+.stepper-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.stepper-tele-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 7px;
+  text-align: center;
+  min-width: 0;
+}
+
+.stepper-tele-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stepper-tele-v {
+  font-size: 15px;
+  font-weight: 850;
+  color: var(--text);
+  margin: 3px 0 1px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stepper-tele-s {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Technique Cue Banner */
+.stepper-cue-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  border-radius: 11px;
+  padding: 10px 11px;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--text);
+}
+
+.stepper-cue-ico {
+  flex-shrink: 0;
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+/* Big Touch Controls */
+.stepper-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stepper-controls-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stepper-btn-main {
+  width: 100%;
+  min-height: 54px;
+  font-size: 15.5px;
+  font-weight: 800;
+  border-radius: 12px;
+}
+
+.stepper-btn-lg {
+  min-width: 0;
+  min-height: 52px;
+  font-size: 14px;
+  font-weight: 800;
+  border-radius: 12px;
+  padding: 10px 10px;
+}
+
+.stepper-btn-finish {
+  background: var(--green);
+  color: #052e16;
+}
+
+.stepper-btn-reset {
+  width: 100%;
+  min-height: 42px;
+  color: var(--text-muted);
+}
+
+/* 7-Day Week Strip */
+.stepper-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.stepper-week-col {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 3px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.stepper-week-col.today {
+  border-color: var(--accent);
+}
+
+.stepper-week-col.done {
+  background: var(--green-soft);
+  border-color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+}
+
+.stepper-week-wd {
+  font-size: 10.5px;
+  font-weight: 750;
+  color: var(--text-muted);
+}
+
+.stepper-week-col.today .stepper-week-wd {
+  color: var(--accent);
+}
+
+.stepper-week-track {
+  width: 12px;
+  height: 46px;
+  background: var(--surface);
+  border-radius: 99px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.stepper-week-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: height 0.25s ease;
+}
+
+.stepper-week-fill.done {
+  background: var(--green);
+}
+
+.stepper-week-min {
+  font-size: 10px;
+  font-weight: 750;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-week-check {
+  font-size: 11px;
+  font-weight: 850;
+  color: var(--green);
+  min-height: 14px;
+  line-height: 14px;
+}
+
+/* Stepper 3-KPI Strip */
+.stepper-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.stepper-kpi-grid .kpi-card {
+  padding: 10px 8px;
+  min-width: 0;
+}
+
+.stepper-kpi-grid .kpi-v {
+  font-size: 15.5px;
+}
+
+/* Daily Goal Selector */
+.stepper-goal-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.stepper-goal-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 9px 4px;
+  font-size: 12.5px;
+  font-weight: 750;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper-goal-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Manual Quick-Log */
+.stepper-quick-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.stepper-preset-btn {
+  text-align: center;
+  padding: 10px 6px;
+  font-weight: 750;
+}
+
+.stepper-preset-btn.hi {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stepper-custom-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.stepper-custom-submit {
+  min-height: 40px;
+  padding: 0 14px;
 }

@@ -1,5 +1,6 @@
 import { PROFILES, getDefaultSelectionsFor } from "../data/profiles"
 import type {
+  ActiveStepperSession,
   ActiveWorkoutDraft,
   ActiveWorkoutExercise,
   ActivityEntry,
@@ -19,6 +20,7 @@ import type {
   ProfileId,
   ProfileState,
   SetLog,
+  StepperPace,
   ThemeMode,
   TouchedSlotSnapshot,
   UserCustomExercise,
@@ -47,6 +49,10 @@ export function todayIsoDate(): string {
   return `${y}-${m}-${d}`
 }
 
+function defaultStepperGoalMin(profileId: ProfileId): number {
+  return profileId === "zhenya" ? 60 : 30
+}
+
 export function createDefaultProfileState(profileId: ProfileId): ProfileState {
   const defaults = { ...PROFILES[profileId].defaultMeasurements }
   const baseline: MeasurementEntry = {
@@ -71,6 +77,8 @@ export function createDefaultProfileState(profileId: ProfileId): ProfileState {
     measurements: defaults,
     measurementsHistory: [baseline],
     activities: [],
+    stepperGoalMin: defaultStepperGoalMin(profileId),
+    activeStepper: null,
     nutritionOverride: undefined,
     weeklyFocus: [],
     appliedPatches: [],
@@ -215,12 +223,86 @@ const VALID_MUSCLES = new Set<string>([
   "triceps",
 ])
 
-const VALID_ACTIVITY_TYPES = new Set<string>([
+const VALID_ACTIVITY_TYPES = new Set<ActivityType>([
+  "stepper",
   "group_class",
   "posture",
   "steps",
   "cardio",
 ])
+
+function parseActivityType(raw: unknown): ActivityType {
+  if (
+    raw === "stepper" ||
+    raw === "group_class" ||
+    raw === "posture" ||
+    raw === "steps" ||
+    raw === "cardio"
+  ) {
+    return VALID_ACTIVITY_TYPES.has(raw) ? raw : "cardio"
+  }
+  return "cardio"
+}
+
+function parseStepperPace(raw: unknown): StepperPace | null {
+  if (raw === "easy" || raw === "normal" || raw === "brisk") return raw
+  return null
+}
+
+function sanitizeStepperGoalMin(raw: unknown, profileId: ProfileId): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.min(180, Math.max(10, Math.round(raw)))
+  }
+  return defaultStepperGoalMin(profileId)
+}
+
+export function sanitizeStepperSession(raw: unknown): ActiveStepperSession | null {
+  if (!isRecord(raw)) return null
+  if (raw.status !== "running" && raw.status !== "paused") return null
+  if (typeof raw.startedAt !== "string" || raw.startedAt.trim().length === 0) return null
+  if (
+    typeof raw.accumulatedSec !== "number" ||
+    !Number.isFinite(raw.accumulatedSec) ||
+    raw.accumulatedSec < 0
+  ) {
+    return null
+  }
+  const pace = parseStepperPace(raw.pace)
+  if (!pace) return null
+
+  if (raw.status === "running") {
+    if (
+      typeof raw.lastResumedAt !== "number" ||
+      !Number.isFinite(raw.lastResumedAt) ||
+      raw.lastResumedAt <= 0
+    ) {
+      return null
+    }
+    return {
+      status: "running",
+      startedAt: raw.startedAt,
+      lastResumedAt: raw.lastResumedAt,
+      accumulatedSec: raw.accumulatedSec,
+      pace,
+    }
+  }
+
+  if (
+    raw.lastResumedAt !== null &&
+    raw.lastResumedAt !== undefined &&
+    (typeof raw.lastResumedAt !== "number" || !Number.isFinite(raw.lastResumedAt))
+  ) {
+    return null
+  }
+
+  return {
+    status: "paused",
+    startedAt: raw.startedAt,
+    lastResumedAt: null,
+    accumulatedSec: raw.accumulatedSec,
+    pace,
+  }
+}
 
 function sanitizeNullableNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
@@ -321,10 +403,7 @@ function sanitizeActivities(raw: unknown, profileId: ProfileId): ActivityEntry[]
     .filter((item): item is Record<string, unknown> => isRecord(item))
     .map((item, idx): ActivityEntry | null => {
       if (typeof item.date !== "string" || typeof item.label !== "string") return null
-      const type =
-        typeof item.type === "string" && VALID_ACTIVITY_TYPES.has(item.type)
-          ? (item.type as ActivityType)
-          : "cardio"
+      const type = parseActivityType(item.type)
       return {
         id: typeof item.id === "string" && item.id ? item.id : `act_${profileId}_${idx}`,
         profileId,
@@ -629,6 +708,8 @@ export function sanitizeProfileState(
     measurements,
     measurementsHistory: finalHistory,
     activities: sanitizeActivities(raw.activities, profileId),
+    stepperGoalMin: sanitizeStepperGoalMin(raw.stepperGoalMin, profileId),
+    activeStepper: sanitizeStepperSession(raw.activeStepper),
     nutritionOverride: sanitizeNutritionOverride(raw.nutritionOverride),
     weeklyFocus: Array.isArray(raw.weeklyFocus)
       ? raw.weeklyFocus.filter((item): item is string => typeof item === "string")

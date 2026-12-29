@@ -8,6 +8,10 @@ import {
   recomputeWorkoutsPRs,
   syncMyWeightsFromLogs,
 } from "../domain/progression"
+import {
+  estimateStepperCalories,
+  estimateStepperSteps,
+} from "../domain/stepper"
 import type {
   ActivityEntry,
   ActivityType,
@@ -111,6 +115,11 @@ export function CalendarPage(props: CalendarPageProps) {
     const groupAndPosture = monthActivities.filter(
       (a) => a.type === "group_class" || a.type === "posture",
     ).length
+    const stepperMin = Math.round(
+      monthActivities
+        .filter((a) => a.type === "stepper")
+        .reduce((sum, a) => sum + (a.durationMin ?? 0), 0),
+    )
 
     const activeDates = new Set<string>()
     for (const w of ps.workoutLogs) activeDates.add(w.date)
@@ -125,6 +134,7 @@ export function CalendarPage(props: CalendarPageProps) {
         ...monthActivities.map((a) => a.date),
       ]).size,
       groupAndPosture,
+      stepperMin,
     }
   }, [ps.workoutLogs, ps.activities, monthPrefix, today])
 
@@ -311,9 +321,17 @@ export function CalendarPage(props: CalendarPageProps) {
           </div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-k">Групп. + Осанка</div>
-          <div className="kpi-v">{monthStats.groupAndPosture}</div>
-          <div className="kpi-s">доп. сессий</div>
+          <div className="kpi-k">Степпер / Доп.</div>
+          <div className="kpi-v">
+            {monthStats.stepperMin > 0
+              ? `${(monthStats.stepperMin / 60).toFixed(1)} ч`
+              : `${monthStats.groupAndPosture}`}
+          </div>
+          <div className="kpi-s">
+            {monthStats.stepperMin > 0
+              ? `${monthStats.stepperMin} мин${monthStats.groupAndPosture > 0 ? ` · +${monthStats.groupAndPosture} доп.` : ""}`
+              : "доп. сессий"}
+          </div>
         </div>
       </div>
 
@@ -359,6 +377,7 @@ export function CalendarPage(props: CalendarPageProps) {
             const isToday = iso === today
             const isSelected = iso === selectedDate
 
+            const hasStepper = acts.some((a) => a.type === "stepper")
             const hasGroup = acts.some((a) => a.type === "group_class")
             const hasPosture = acts.some((a) => a.type === "posture")
             const hasSteps = acts.some((a) => a.type === "steps")
@@ -378,6 +397,7 @@ export function CalendarPage(props: CalendarPageProps) {
                       {w.day}
                     </span>
                   ))}
+                  {hasStepper && <span className="cal-ico" title="Степпер">🪜</span>}
                   {hasGroup && <span className="cal-ico" title="Групповая">💃</span>}
                   {hasPosture && <span className="cal-ico" title="Осанка">🧘</span>}
                   {hasSteps && <span className="cal-ico" title="Шаги">👟</span>}
@@ -407,6 +427,23 @@ export function CalendarPage(props: CalendarPageProps) {
         </button>
 
         <div className="quick-act-grid">
+          <button
+            type="button"
+            className="quick-act-btn stepper-cal-btn"
+            onClick={() =>
+              addQuickActivity("stepper", "Степпер (средний темп)", {
+                durationMin: ps.stepperGoalMin,
+                steps: estimateStepperSteps(ps.stepperGoalMin * 60, "normal"),
+                caloriesEst: estimateStepperCalories(
+                  ps.stepperGoalMin * 60,
+                  ps.measurements.weight,
+                  "normal",
+                ),
+              })
+            }
+          >
+            🪜 + Степпер ({ps.stepperGoalMin} мин)
+          </button>
           <button
             type="button"
             className="quick-act-btn"
@@ -655,6 +692,7 @@ export function CalendarPage(props: CalendarPageProps) {
                     <div className="act-meta">
                       {[
                         act.durationMin ? `${act.durationMin} мин` : null,
+                        act.steps ? `${act.steps.toLocaleString("ru-RU")} шагов` : null,
                         act.caloriesEst ? `~${act.caloriesEst} ккал` : null,
                         act.note ?? null,
                       ]

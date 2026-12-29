@@ -8,6 +8,7 @@ import {
   createDefaultProfileState,
   migrateLegacyState,
   sanitizeProfileState,
+  sanitizeStepperSession,
 } from "../db/storage"
 import {
   applyAiPatch,
@@ -31,7 +32,17 @@ import {
   recomputeWorkoutsPRs,
   syncMyWeightsFromLogs,
 } from "../domain/progression"
-import type { WorkoutLog } from "../types/models"
+import {
+  computeStepperStreak,
+  estimateStepperCalories,
+  estimateStepperSteps,
+  formatStepperClock,
+  getDailyStepperSummary,
+  getStepperElapsedSec,
+  getStepperMilestoneCue,
+  getWeekStepperDays,
+} from "../domain/stepper"
+import type { ActivityEntry, WorkoutLog } from "../types/models"
 
 describe("Exercise media coverage", () => {
   test("every built-in exercise option for Dima and Zhenya has a media mapping", () => {
@@ -737,5 +748,281 @@ describe("Review regression guards", () => {
       new Set(["bench_db"]),
     )
     expect(afterDelete.bench_db).toBe("16")
+  })
+})
+
+describe("Stepper domain engine, storage, AI coach & FitlyHub backups", () => {
+  test("getStepperElapsedSec handles running, paused, and null sessions", () => {
+    expect(getStepperElapsedSec(null, 1_700_000_000_000)).toBe(0)
+
+    const paused = {
+      status: "paused" as const,
+      startedAt: "2026-12-29T08:00:00Z",
+      lastResumedAt: null,
+      accumulatedSec: 945,
+      pace: "normal" as const,
+    }
+    expect(getStepperElapsedSec(paused, 1_700_000_500_000)).toBe(945)
+
+    const running = {
+      status: "running" as const,
+      startedAt: "2026-12-29T08:00:00Z",
+      lastResumedAt: 1_700_000_000_000,
+      accumulatedSec: 600,
+      pace: "brisk" as const,
+    }
+    expect(getStepperElapsedSec(running, 1_700_000_090_000)).toBe(690)
+    expect(formatStepperClock(599)).toBe("09:59")
+    expect(formatStepperClock(3600)).toBe("1:00:00")
+    expect(formatStepperClock(3665)).toBe("1:01:05")
+  })
+
+  test("estimateStepperCalories computes honest net kcal and orders brisk > normal > easy", () => {
+    const easyKcal = estimateStepperCalories(3600, 61.6, "easy")
+    const normalKcal = estimateStepperCalories(3600, 61.6, "normal")
+    const briskKcal = estimateStepperCalories(3600, 61.6, "brisk")
+
+    expect(normalKcal).toBe(259)
+    expect(briskKcal).toBeGreaterThan(normalKcal)
+    expect(normalKcal).toBeGreaterThan(easyKcal)
+    expect(estimateStepperCalories(0, 61.6, "normal")).toBe(0)
+  })
+
+  test("estimateStepperSteps scales linearly with pace spm", () => {
+    expect(estimateStepperSteps(3600, "easy")).toBe(3300)
+    expect(estimateStepperSteps(3600, "normal")).toBe(4080)
+    expect(estimateStepperSteps(3600, "brisk")).toBe(4800)
+    expect(estimateStepperSteps(1800, "normal")).toBe(2040)
+  })
+
+  test("getDailyStepperSummary sums split morning + evening sessions to hit 60m goal", () => {
+    const activities: ActivityEntry[] = [
+      {
+        id: "s_am",
+        profileId: "zhenya",
+        date: "2026-12-29",
+        type: "stepper",
+        label: "Степпер (средний темп)",
+        durationMin: 30,
+        steps: 2040,
+        caloriesEst: 129,
+      },
+      {
+        id: "s_pm",
+        profileId: "zhenya",
+        date: "2026-12-29",
+        type: "stepper",
+        label: "Степпер (средний темп)",
+        durationMin: 30,
+        steps: 2040,
+        caloriesEst: 130,
+      },
+      {
+        id: "other_day",
+        profileId: "zhenya",
+        date: "2026-12-28",
+        type: "stepper",
+        label: "Степпер (средний темп)",
+        durationMin: 45,
+        steps: 3060,
+        caloriesEst: 194,
+      },
+      {
+        id: "non_stepper",
+        profileId: "zhenya",
+        date: "2026-12-29",
+        type: "cardio",
+        label: "Кардио",
+        durationMin: 20,
+      },
+    ]
+
+    const summary = getDailyStepperSummary(activities, "2026-12-29", 60)
+    expect(summary.completedMin).toBe(60)
+    expect(summary.completedSteps).toBe(4080)
+    expect(summary.completedKcal).toBe(259)
+    expect(summary.sessionsCount).toBe(2)
+    expect(summary.pct).toBe(100)
+    expect(summary.remainingMin).toBe(0)
+    expect(summary.goalReached).toBe(true)
+
+    const week = getWeekStepperDays(activities, "2026-12-29", 60)
+    expect(week.length).toBe(7)
+    expect(week[0].weekdayShort).toBe("Пн")
+    expect(week[0].date).toBe("2026-12-28")
+    expect(week[0].minutes).toBe(45)
+    expect(week[1].date).toBe("2026-12-29")
+    expect(week[1].isToday).toBe(true)
+    expect(week[1].goalReached).toBe(true)
+    expect(getStepperMilestoneCue(10)).toContain("ПЯТКУ")
+    expect(getStepperMilestoneCue(60)).toContain("выполнен")
+  })
+
+  test("computeStepperStreak ignores future dates and distinguishes activeStreak vs goalStreak", () => {
+    const activities: ActivityEntry[] = [
+      // Future date should be ignored completely
+      {
+        id: "fut",
+        profileId: "zhenya",
+        date: "2027-01-05",
+        type: "stepper",
+        label: "Степпер",
+        durationMin: 60,
+      },
+      // Today: 60 min (meets goal & active)
+      {
+        id: "d0",
+        profileId: "zhenya",
+        date: "2026-12-29",
+        type: "stepper",
+        label: "Степпер",
+        durationMin: 60,
+      },
+      // Yesterday: 60 min (meets goal & active)
+      {
+        id: "d1",
+        profileId: "zhenya",
+        date: "2026-12-28",
+        type: "stepper",
+        label: "Степпер",
+        durationMin: 60,
+      },
+      // 2 days ago: 25 min (meets active >= 15, does NOT meet goal 60)
+      {
+        id: "d2",
+        profileId: "zhenya",
+        date: "2026-12-27",
+        type: "stepper",
+        label: "Степпер",
+        durationMin: 25,
+      },
+      // 3 days ago: 10 min (below active threshold 15 -> breaks activeStreak)
+      {
+        id: "d3",
+        profileId: "zhenya",
+        date: "2026-12-26",
+        type: "stepper",
+        label: "Степпер",
+        durationMin: 10,
+      },
+    ]
+
+    const streaks = computeStepperStreak(activities, 60, "2026-12-29")
+    expect(streaks.goalStreak).toBe(2)
+    expect(streaks.activeStreak).toBe(3)
+  })
+
+  test("buildAiCoachReport includes stepper stats line in Section 2", () => {
+    const ps = createDefaultProfileState("zhenya")
+    ps.activities.push(
+      {
+        id: "st1",
+        profileId: "zhenya",
+        date: "2026-12-28",
+        type: "stepper",
+        label: "Степпер (средний темп)",
+        durationMin: 60,
+        steps: 4080,
+        caloriesEst: 259,
+      },
+      {
+        id: "st2",
+        profileId: "zhenya",
+        date: "2026-12-29",
+        type: "stepper",
+        label: "Степпер (средний темп)",
+        durationMin: 30,
+        steps: 2040,
+        caloriesEst: 129,
+      },
+    )
+
+    const report = buildAiCoachReport({
+      profileCfg: PROFILES.zhenya,
+      profileState: ps,
+      periodDays: 30,
+      userNote: "",
+      now: new Date("2026-12-29T12:00:00Z"),
+    })
+
+    expect(report).toContain(
+      "- **Степпер (план 60 мин/день):** 2 сессий, суммарно 90 мин (1.5 ч), план дня закрыт в 1 дн., ~388 ккал",
+    )
+  })
+
+  test("sanitizeProfileState persists stepper activity, stepperGoalMin defaults, and activeStepper", () => {
+    expect(createDefaultProfileState("zhenya").stepperGoalMin).toBe(60)
+    expect(createDefaultProfileState("dima").stepperGoalMin).toBe(30)
+    expect(createDefaultProfileState("zhenya").activeStepper).toBeNull()
+
+    const sanitized = sanitizeProfileState("zhenya", {
+      stepperGoalMin: 75,
+      activeStepper: {
+        status: "running",
+        startedAt: "2026-12-29T07:00:00Z",
+        lastResumedAt: 1_700_000_000_000,
+        accumulatedSec: 300,
+        pace: "brisk",
+      },
+      activities: [
+        {
+          id: "st_ok",
+          date: "2026-12-29",
+          type: "stepper",
+          label: "Степпер (бодрый темп)",
+          durationMin: 60,
+          steps: 4800,
+          caloriesEst: 323,
+        },
+      ],
+    })
+
+    expect(sanitized.stepperGoalMin).toBe(75)
+    expect(sanitized.activeStepper?.status).toBe("running")
+    expect(sanitized.activeStepper?.pace).toBe("brisk")
+    expect(sanitized.activities.length).toBe(1)
+    expect(sanitized.activities[0].type).toBe("stepper")
+
+    // Invalid bounds & corrupt activeStepper rejected cleanly
+    const clamped = sanitizeProfileState("dima", {
+      stepperGoalMin: 999,
+      activeStepper: {
+        status: "running",
+        startedAt: "2026-12-29T07:00:00Z",
+        lastResumedAt: null,
+        accumulatedSec: -5,
+        pace: "normal",
+      },
+    })
+    expect(clamped.stepperGoalMin).toBe(180)
+    expect(clamped.activeStepper).toBeNull()
+    expect(sanitizeStepperSession({ status: "bogus" })).toBeNull()
+  })
+
+  test("parseBackupJson accepts both fitlyhub and legacy fullbody-pro backups", () => {
+    const state = createDefaultAppState("zhenya")
+    const serialized = serializeBackup(state)
+    expect(serialized).toContain('"app": "fitlyhub"')
+
+    const fitlyParsed = parseBackupJson(serialized)
+    expect(fitlyParsed.ok).toBe(true)
+
+    const legacyJson = JSON.stringify({
+      app: "fullbody-pro",
+      exportedAt: "2026-12-01T10:00:00Z",
+      ...state,
+    })
+    const legacyParsed = parseBackupJson(legacyJson)
+    expect(legacyParsed.ok).toBe(true)
+
+    const noAppJson = JSON.stringify(state)
+    const noAppParsed = parseBackupJson(noAppJson)
+    expect(noAppParsed.ok).toBe(true)
+
+    const foreignJson = JSON.stringify({
+      app: "other-app",
+      ...state,
+    })
+    expect(parseBackupJson(foreignJson).ok).toBe(false)
   })
 })

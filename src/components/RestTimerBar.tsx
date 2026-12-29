@@ -41,6 +41,44 @@ export function unlockTimerAudio(): void {
   }
 }
 
+export function playMilestoneChime(): void {
+  try {
+    const ctx = getSharedAudioContext()
+    if (!ctx) return
+    if (ctx.state === "suspended") {
+      void ctx.resume()
+    }
+    const notes: Array<{ freq: number; offset: number; duration: number }> = [
+      { freq: 523.25, offset: 0, duration: 0.22 },
+      { freq: 659.25, offset: 0.16, duration: 0.26 },
+      { freq: 783.99, offset: 0.34, duration: 0.36 },
+    ]
+    for (const note of notes) {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = "sine"
+      osc.frequency.value = note.freq
+      const startAt = ctx.currentTime + note.offset
+      gain.gain.setValueAtTime(0.001, startAt)
+      gain.gain.linearRampToValueAtTime(0.11, startAt + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.001, startAt + note.duration)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(startAt)
+      osc.stop(startAt + note.duration + 0.02)
+    }
+  } catch {
+    // Web Audio may be blocked without user gesture
+  }
+  try {
+    if (navigator.vibrate) {
+      navigator.vibrate([120, 70, 140])
+    }
+  } catch {
+    // Ignore unsupported vibration
+  }
+}
+
 function playFinishBeep(): void {
   try {
     const ctx = getSharedAudioContext()

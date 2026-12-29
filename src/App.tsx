@@ -11,11 +11,12 @@ import {
   loadAppState,
   saveAppState,
 } from "./db/storage"
-import { ageSuffix } from "./domain/body-metrics"
+import { formatStepperClock, getStepperElapsedSec } from "./domain/stepper"
 import { AiCoachPage } from "./pages/AiCoachPage"
 import { CalendarPage } from "./pages/CalendarPage"
 import { GuidePage } from "./pages/GuidePage"
 import { MeasurementsPage } from "./pages/MeasurementsPage"
+import { StepperPage } from "./pages/StepperPage"
 import { WorkoutPage } from "./pages/WorkoutPage"
 import {
   requestSwCacheStatus,
@@ -48,6 +49,7 @@ export function App() {
     ready: false,
     warming: false,
   })
+  const [stepperBarTick, setStepperBarTick] = useState(() => Date.now())
 
   const toastTimerRef = useRef<number | null>(null)
 
@@ -131,6 +133,16 @@ export function App() {
   const profileId = appState.activeProfile
   const profileCfg = PROFILES[profileId]
   const profileState = appState.profiles[profileId]
+  const activeStepper = profileState.activeStepper
+
+  useEffect(() => {
+    if (!activeStepper || activeStepper.status !== "running" || activeTab === "stepper") {
+      return
+    }
+    setStepperBarTick(Date.now())
+    const id = window.setInterval(() => setStepperBarTick(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [activeStepper, activeTab])
 
   const handleSwitchProfile = (nextId: ProfileId) => {
     if (nextId === profileId) return
@@ -253,12 +265,13 @@ export function App() {
         <div className="topbar-row">
           <div className="brand">
             <div className="brand-title">
-              <span>{profileId === "dima" ? "🏋️" : "✨"}</span>
-              <span>{profileCfg.title}</span>
+              <span aria-hidden="true">⚡</span>
+              <span>FitlyHub</span>
+              <span className="brand-sep" aria-hidden="true">·</span>
+              <span className="brand-name">{profileCfg.displayName}</span>
             </div>
             <div className="brand-sub">
-              {m.weight} → {profileCfg.goalWeightLabel} · {m.height} см · {m.age}{" "}
-              {ageSuffix(m.age)}
+              {profileCfg.title} · {m.weight} → {profileCfg.goalWeightLabel}
             </div>
           </div>
 
@@ -308,6 +321,26 @@ export function App() {
         </div>
       </header>
 
+      {activeStepper && activeTab !== "stepper" && (
+        <button
+          type="button"
+          className={`stepper-live-strip ${activeStepper.status === "running" ? "running" : "paused"}`}
+          onClick={() => handleSelectTab("stepper")}
+        >
+          <span className="stepper-live-left">
+            <span className="stepper-live-dot" aria-hidden="true" />
+            <span>
+              🪜 Степпер:{" "}
+              <strong>
+                {formatStepperClock(getStepperElapsedSec(activeStepper, stepperBarTick))}
+              </strong>{" "}
+              ({activeStepper.status === "running" ? "идёт" : "пауза"})
+            </span>
+          </span>
+          <span className="stepper-live-cta">Вернуться →</span>
+        </button>
+      )}
+
       <main>
         {activeTab === "workouts" && (
           <WorkoutPage
@@ -315,8 +348,18 @@ export function App() {
             profileState={profileState}
             targetWorkoutDate={targetWorkoutDate}
             onClearTargetWorkoutDate={() => setTargetWorkoutDate(null)}
+            onOpenStepper={() => handleSelectTab("stepper")}
             onUpdateProfile={handleUpdateActiveProfile}
             onStartTimer={handleStartTimer}
+            onToast={showToast}
+          />
+        )}
+
+        {activeTab === "stepper" && (
+          <StepperPage
+            profileCfg={profileCfg}
+            profileState={profileState}
+            onUpdateProfile={handleUpdateActiveProfile}
             onToast={showToast}
           />
         )}
@@ -372,11 +415,12 @@ export function App() {
       <nav className="bottom-nav" aria-label="Навигация">
         {(
           [
-            ["workouts", "🏋️", "Тренировки"],
-            ["calendar", "📅", "Календарь"],
+            ["workouts", "🏋️", "Зал"],
+            ["stepper", "🪜", "Степпер"],
+            ["calendar", "📅", "Календ."],
             ["body", "📊", "Замеры"],
-            ["coach", "🤖", "ИИ-Тренер"],
-            ["guide", "📖", "Инфо"],
+            ["coach", "🤖", "ИИ-Коуч"],
+            ["guide", "📖", "Гид"],
           ] as Array<[TabId, string, string]>
         ).map(([tab, icon, label]) => (
           <button
@@ -388,8 +432,11 @@ export function App() {
           >
             <span className="nav-ico" aria-hidden="true">
               {icon}
+              {tab === "stepper" && activeStepper?.status === "running" && (
+                <span className="nav-live-dot" />
+              )}
             </span>
-            <span>{label}</span>
+            <span className="nav-lbl">{label}</span>
           </button>
         ))}
       </nav>
