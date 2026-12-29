@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { TrendChartSvg } from "../components/TrendChartSvg"
-import { todayIsoDate } from "../db/storage"
+import { DEFAULT_BASELINE_DATE, todayIsoDate } from "../db/storage"
 import {
   calculateDimaMetrics,
   calculateZhenyaMetrics,
@@ -44,6 +44,7 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
   const [entryDate, setEntryDate] = useState(todayIsoDate())
   const [entryNote, setEntryNote] = useState("")
   const [formValues, setFormValues] = useState<Record<string, string>>({})
+  const [confirmReset, setConfirmReset] = useState(false)
 
   useEffect(() => {
     const next: Record<string, string> = {}
@@ -64,6 +65,11 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
   const sortedHistory = useMemo(
     () => [...ps.measurementsHistory].sort((a, b) => a.date.localeCompare(b.date)),
     [ps.measurementsHistory],
+  )
+
+  const baselineEntry = useMemo(
+    () => sortedHistory.find((e) => e.isBaseline) ?? sortedHistory[0],
+    [sortedHistory],
   )
 
   const activeMetricMeta =
@@ -150,17 +156,23 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
         {
           id: `baseline_${cfg.id}`,
           profileId: cfg.id,
-          date: todayIsoDate(),
+          date: DEFAULT_BASELINE_DATE,
           isBaseline: true,
           note: "Исходные замеры",
           values: def,
         },
       ],
     }))
+    setConfirmReset(false)
     props.onToast("Возвращены исходные замеры")
   }
 
   const handleDeleteEntry = (entryId: string) => {
+    const target = ps.measurementsHistory.find((e) => e.id === entryId)
+    if (target?.isBaseline) {
+      props.onToast("Исходные замеры нельзя удалить")
+      return
+    }
     if (ps.measurementsHistory.length <= 1) {
       props.onToast("Нельзя удалить единственную запись замеров")
       return
@@ -256,6 +268,9 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
                     ? "pill-ok"
                     : "pill-muted"
 
+            const baseVal = baselineEntry ? baselineEntry.values[row.key] : row.cur
+            const showBase = baseVal !== row.cur
+
             return (
               <div key={row.key} className="m-bar-row">
                 <div className="m-bar-head">
@@ -263,22 +278,35 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
                     {row.name} <span className={`pill ${pillCls}`}>{row.tag}</span>
                   </span>
                   <span className="m-nums">
+                    {showBase && (
+                      <span className="base-num-hint">старт {baseVal} → </span>
+                    )}
                     <strong>{row.cur}</strong> → {row.target} см{" "}
                     <span className={diffCls}>({diffStr})</span>
                   </span>
                 </div>
                 <div className="track">
                   {row.isTrim ? (
-                    <>
-                      <div
-                        className="fill-cur trim-outer"
-                        style={{ width: `${curPct}%` }}
-                      />
-                      <div
-                        className="fill-tgt trim-inner"
-                        style={{ width: `${tgtPct}%` }}
-                      />
-                    </>
+                    row.cur <= row.target ? (
+                      <>
+                        <div className="fill-tgt" style={{ width: `${tgtPct}%` }} />
+                        <div
+                          className="fill-cur trim-achieved"
+                          style={{ width: `${curPct}%` }}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div
+                          className="fill-cur trim-outer"
+                          style={{ width: `${curPct}%` }}
+                        />
+                        <div
+                          className="fill-tgt trim-inner"
+                          style={{ width: `${tgtPct}%` }}
+                        />
+                      </>
+                    )
                   ) : (
                     <>
                       <div className="fill-tgt" style={{ width: `${tgtPct}%` }} />
@@ -374,10 +402,34 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
           <button type="button" className="btn-primary" onClick={handleSaveEntry}>
             Сохранить замер
           </button>
-          <button type="button" className="btn-secondary" onClick={handleResetDefaults}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setConfirmReset(true)}
+          >
             Вернуть исходные
           </button>
         </div>
+
+        {confirmReset && (
+          <div className="confirm-bar">
+            <span>Сбросить всю историю замеров к исходным?</span>
+            <button
+              type="button"
+              className="btn-danger-solid"
+              onClick={handleResetDefaults}
+            >
+              Да, сбросить
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => setConfirmReset(false)}
+            >
+              Отмена
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Chronological History */}
@@ -402,7 +454,7 @@ export function MeasurementsPage(props: MeasurementsPageProps) {
                 </div>
                 {entry.note && <div className="act-meta">«{entry.note}»</div>}
               </div>
-              {sortedHistory.length > 1 && (
+              {sortedHistory.length > 1 && !entry.isBaseline && (
                 <button
                   type="button"
                   className="btn-inline danger"

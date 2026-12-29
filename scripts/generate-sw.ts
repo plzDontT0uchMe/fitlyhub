@@ -55,10 +55,7 @@ async function main(): Promise<void> {
     ...iconFiles,
   ]
   const cacheVersion = await computeFilesHash(coreHashFiles)
-  const mediaHash = createHash("sha256")
-    .update(exerciseFiles.map(toRelUrl).join("\n"))
-    .digest("hex")
-    .slice(0, 10)
+  const mediaHash = (await computeFilesHash(exerciseFiles)).slice(0, 10)
 
   const coreAssets = [
     "./",
@@ -147,6 +144,7 @@ async function warmImages() {
       await broadcastProgress(cached, total, i + batchSize < missing.length);
     }
 
+    cached = await countCachedImages();
     await broadcastProgress(cached, total, false);
   })();
 
@@ -164,14 +162,13 @@ self.addEventListener("install", (event) => {
       const urls = CORE_ASSETS.map(resolveAsset);
       await Promise.all(
         urls.map(async (url) => {
-          try {
-            const res = await fetch(url, { cache: "reload" });
-            if (res && res.status === 200) {
-              await cache.put(url, res);
-            }
-          } catch {
-            // Ignore transient fetch errors during install
+          const res = await fetch(url, { cache: "reload" });
+          if (!res || res.status !== 200) {
+            throw new Error(
+              "Failed to precache core asset: " + url + " (" + (res ? res.status : "no response") + ")",
+            );
           }
+          await cache.put(url, res);
         }),
       );
       await self.skipWaiting();
@@ -251,8 +248,6 @@ self.addEventListener("fetch", (event) => {
         try {
           const networkRes = await fetchWithTimeout(request, 2500);
           if (networkRes && networkRes.status === 200) {
-            const cache = await caches.open(CORE_CACHE);
-            cache.put(resolveAsset("./index.html"), networkRes.clone());
             return networkRes;
           }
         } catch {

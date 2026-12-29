@@ -40,13 +40,18 @@ export function ExerciseDetailModal(props: ExerciseDetailModalProps) {
   }, [props.exercise, props.open])
 
   useEffect(() => {
-    if (!props.open) return
+    if (!props.open || !props.exercise) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") props.onClose()
     }
     window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [props.open, props.onClose])
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [props.open, props.exercise, props.onClose])
 
   if (!props.open || !props.exercise) return null
 
@@ -127,7 +132,7 @@ export function ExerciseDetailModal(props: ExerciseDetailModalProps) {
             <div className="detail-block-title">Личная история (последние 5)</div>
             {bestWeight > 0 && (
               <span className="pill pill-hi">
-                Макс: {bestWeight} {ex.unit ?? "кг"} · e1RM {best1RM} кг
+                Макс: {bestWeight} {ex.unit ?? "кг"} · e1RM {best1RM} {ex.unit ?? "кг"}
               </span>
             )}
           </div>

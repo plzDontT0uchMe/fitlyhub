@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { EXERCISE_MEDIA } from "../data/exercise-media"
 import { PROFILES } from "../data/profiles"
 import { parseBackupJson, serializeBackup } from "../db/backup"
-import { createDefaultAppState, createDefaultProfileState, migrateLegacyState } from "../db/storage"
+import {
+  DEFAULT_BASELINE_DATE,
+  createDefaultAppState,
+  createDefaultProfileState,
+  migrateLegacyState,
+  sanitizeProfileState,
+} from "../db/storage"
 import {
   applyAiPatch,
   buildAiCoachReport,
@@ -10,6 +16,7 @@ import {
   undoAiPatch,
 } from "../domain/ai-coach"
 import {
+  ageSuffix,
   calculateDimaMetrics,
   calculateNutrition,
   calculateZhenyaMetrics,
@@ -17,9 +24,12 @@ import {
 import {
   calculateTonnage,
   computeEpley1RM,
+  computeStreak,
   detectWorkoutPRs,
   evaluateProgression,
   parseRepRange,
+  recomputeWorkoutsPRs,
+  syncMyWeightsFromLogs,
 } from "../domain/progression"
 import type { WorkoutLog } from "../types/models"
 
@@ -432,5 +442,300 @@ describe("AI Coach report and JSON patch workflow", () => {
   test("rejects malformed backup JSON safely", () => {
     expect(parseBackupJson("{bad json").ok).toBe(false)
     expect(parseBackupJson('{"foo": 1}').ok).toBe(false)
+    expect(parseBackupJson('{"profiles": []}').ok).toBe(false)
+    expect(parseBackupJson('{"profiles": {}}').ok).toBe(false)
+    expect(parseBackupJson('{"profiles": {"dima": null}}').ok).toBe(false)
+  })
+})
+
+describe("Review regression guards", () => {
+  test("evaluateProgression drop-set guard and incomplete set count handling", () => {
+    const benchBb = PROFILES.dima.pools.chest_flat.options[0] // 4 x 6-10, unit кг
+
+    const dropSets = {
+      slot: "chest_flat",
+      exerciseId: benchBb.id,
+      exerciseName: benchBb.name,
+      unit: benchBb.unit,
+      sets: [
+        { id: "1", weightKg: 40, reps: 10, rir: 1, completed: true },
+        { id: "2", weightKg: 30, reps: 10, rir: 1, completed: true },
+        { id: "3", weightKg: 30, reps: 10, rir: 1, completed: true },
+        { id: "4", weightKg: 30, reps: 10, rir: 1, completed: true },
+      ],
+    }
+    const dropTip = evaluateProgression(benchBb, dropSets, 4)
+    expect(dropTip.kind).toBe("focus")
+    expect(dropTip.suggestedWeightKg).toBeUndefined()
+
+    const incompleteSets = {
+      slot: "chest_flat",
+      exerciseId: benchBb.id,
+      exerciseName: benchBb.name,
+      unit: benchBb.unit,
+      sets: [
+        { id: "1", weightKg: 40, reps: 10, rir: 1, completed: true },
+        { id: "2", weightKg: 40, reps: 10, rir: 1, completed: true },
+      ],
+    }
+    const incompleteTip = evaluateProgression(benchBb, incompleteSets, 4)
+    expect(incompleteTip.kind).toBe("focus")
+    expect(incompleteTip.badge).toBe("Цель: 4×10")
+    expect(incompleteTip.detail).toContain("2/4")
+  })
+
+  test("undoAiPatch only reverts touched slots/keys, preserves post-patch PRs, and blocks non-top undo", () => {
+    const ps = createDefaultProfileState("dima")
+    ps.myWeights.squat_bb = "50"
+    ps.activeDrafts.A = {
+      day: "A",
+      startedAt: "2026-12-28T10:00:00Z",
+      note: "",
+      exercises: [
+        {
+          slot: "chest_flat",
+          exerciseId: "bench_bb",
+          exerciseName: "Жим штанги лежа",
+          unit: "кг",
+          sets: [
+            { id: "s1", weightKg: 35, reps: 8, rir: 2, completed: true },
+            { id: "s2", weightKg: 35, reps: 8, rir: null, completed: false },
+            { id: "s3", weightKg: 35, reps: 8, rir: null, completed: false },
+            { id: "s4", weightKg: 35, reps: 8, rir: null, completed: false },
+          ],
+        },
+      ],
+    }
+
+    const patch1Res = parseAndValidateAiPatch(
+      JSON.stringify({
+        version: 1,
+        profileId: "dima",
+        summary: "Патч 1: правка жима",
+        slotChanges: [
+          {
+            slot: "chest_flat",
+            sets: 3,
+            recommendedWeightKg: 42.5,
+            coachNote: "Пауза внизу",
+          },
+        ],
+      }),
+      PROFILES.dima,
+      ps,
+    )
+    expect(patch1Res.ok).toBe(true)
+    if (!patch1Res.ok) return
+
+    const applied1 = applyAiPatch(ps, patch1Res.patch, PROFILES.dima)
+    // Draft updated: trailing uncompleted set trimmed to 3, uncompleted sets got 42.5, completed kept 35
+    const draftChest = applied1.nextState.activeDrafts.A?.exercises[0]
+    expect(draftChest?.sets.length).toBe(3)
+    expect(draftChest?.sets[0].weightKg).toBe(35)
+    expect(draftChest?.sets[1].weightKg).toBe(42.5)
+    expect(draftChest?.sets[2].weightKg).toBe(42.5)
+
+    // User sets a new PR on an untouched exercise AFTER patch 1
+    const afterPr = {
+      ...applied1.nextState,
+      myWeights: {
+        ...applied1.nextState.myWeights,
+        squat_bb: "62.5",
+      },
+    }
+
+    // Apply a second patch on nutrition
+    const patch2Res = parseAndValidateAiPatch(
+      JSON.stringify({
+        version: 1,
+        profileId: "dima",
+        summary: "Патч 2: питание",
+        nutrition: { kcalDelta: 200 },
+      }),
+      PROFILES.dima,
+      afterPr,
+    )
+    expect(patch2Res.ok).toBe(true)
+    if (!patch2Res.ok) return
+    const applied2 = applyAiPatch(afterPr, patch2Res.patch, PROFILES.dima)
+
+    // Attempting to undo non-top patch (patch 1 while patch 2 is on top) returns unchanged
+    const blocked = undoAiPatch(applied2.nextState, applied1.record.id, PROFILES.dima)
+    expect(blocked).toBe(applied2.nextState)
+    expect(blocked.appliedPatches.length).toBe(2)
+
+    // Undo top patch (patch 2) first, then patch 1
+    const afterUndo2 = undoAiPatch(applied2.nextState, applied2.record.id, PROFILES.dima)
+    expect(afterUndo2.nutritionOverride).toBeUndefined()
+    expect(afterUndo2.myWeights.squat_bb).toBe("62.5")
+    expect(afterUndo2.myWeights.bench_bb).toBe("42.5")
+
+    const afterUndo1 = undoAiPatch(afterUndo2, applied1.record.id, PROFILES.dima)
+    expect(afterUndo1.myWeights.bench_bb).toBeUndefined()
+    expect(afterUndo1.overrides.bench_bb).toBeUndefined()
+    // Post-patch PR on untouched exercise MUST be preserved
+    expect(afterUndo1.myWeights.squat_bb).toBe("62.5")
+  })
+
+  test("parseAndValidateAiPatch supports aliases, rejects duplicate slots, and falls back past stray fences", () => {
+    const ps = createDefaultProfileState("dima")
+
+    const withAliasesAndStrayFence = [
+      "Вот пример оформления:",
+      "```markdown",
+      "- Пункт 1",
+      "- Пункт 2",
+      "```",
+      "А вот сам патч без ограждения:",
+      JSON.stringify({
+        version: 1,
+        profileId: "dima",
+        summary: "Алиасы и фолбэк",
+        programChanges: [
+          {
+            slot: "chest_flat",
+            selectExerciseId: "bench_db",
+            rest: 120,
+          },
+        ],
+        nutritionOverride: {
+          kcalDelta: 100,
+          coachTip: "Добавить сложные углеводы",
+        },
+      }),
+    ].join("\n")
+
+    const res = parseAndValidateAiPatch(withAliasesAndStrayFence, PROFILES.dima, ps)
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.patch.slotChanges?.length).toBe(1)
+    expect(res.patch.slotChanges?.[0].restSec).toBe(120)
+    expect(res.patch.nutrition?.kcalDelta).toBe(100)
+
+    const dupSlots = parseAndValidateAiPatch(
+      JSON.stringify({
+        version: 1,
+        profileId: "dima",
+        summary: "Дубликат",
+        slotChanges: [
+          { slot: "chest_flat", sets: 3 },
+          { slot: "chest_flat", sets: 4 },
+        ],
+      }),
+      PROFILES.dima,
+      ps,
+    )
+    expect(dupSlots.ok).toBe(false)
+    if (!dupSlots.ok) {
+      expect(dupSlots.errors.some((e) => e.includes('Дублируется слот "chest_flat"'))).toBe(true)
+    }
+  })
+
+  test("ageSuffix formats Russian age plurals accurately", () => {
+    expect(ageSuffix(21)).toBe("год")
+    expect(ageSuffix(24)).toBe("года")
+    expect(ageSuffix(25)).toBe("лет")
+    expect(ageSuffix(11)).toBe("лет")
+    expect(ageSuffix(12)).toBe("лет")
+    expect(ageSuffix(14)).toBe("лет")
+    expect(ageSuffix(31)).toBe("год")
+  })
+
+  test("migrates legacy activeDraft into activeDrafts[day] and seeds default baseline date 2026-12-05", () => {
+    const fresh = createDefaultProfileState("dima")
+    expect(fresh.measurementsHistory[0].date).toBe(DEFAULT_BASELINE_DATE)
+    expect(DEFAULT_BASELINE_DATE).toBe("2026-12-05")
+
+    const migrated = sanitizeProfileState("dima", {
+      day: "B",
+      activeDraft: {
+        day: "B",
+        startedAt: "2026-12-20T09:00:00Z",
+        note: "Утро",
+        exercises: [
+          {
+            slot: "hinge_heavy",
+            exerciseId: "rdl_bb",
+            exerciseName: "Румынская тяга",
+            sets: [{ id: "s1", weightKg: 50, reps: 8, rir: 2, completed: true }],
+          },
+        ],
+      },
+    })
+    expect(migrated.activeDrafts.B).toBeDefined()
+    expect(migrated.activeDrafts.B?.note).toBe("Утро")
+    expect(migrated.activeDrafts.A).toBeUndefined()
+    expect(migrated.measurementsHistory[0].date).toBe("2026-12-05")
+  })
+
+  test("computeStreak ignores future dates and recomputeWorkoutsPRs / syncMyWeightsFromLogs stay chronological", () => {
+    const dates = new Set(["2026-12-27", "2026-12-28", "2026-12-29", "2027-01-15"])
+    expect(computeStreak(dates, "2026-12-29")).toBe(3)
+
+    const logs: WorkoutLog[] = [
+      {
+        id: "w_later",
+        profileId: "dima",
+        date: "2026-12-28",
+        day: "A",
+        startedAt: "2026-12-28T10:00:00Z",
+        finishedAt: "2026-12-28T11:00:00Z",
+        durationMin: 60,
+        totalTonnageKg: 400,
+        totalSets: 1,
+        note: "",
+        prs: [],
+        exercises: [
+          {
+            slot: "chest_flat",
+            exerciseId: "bench_db",
+            exerciseName: "Жим гантелей лежа",
+            unit: "кг ×2",
+            sets: [{ id: "s2", weightKg: 20, reps: 10, rir: 1, completed: true }],
+          },
+        ],
+      },
+      {
+        id: "w_backfill",
+        profileId: "dima",
+        date: "2026-12-10",
+        day: "A",
+        startedAt: "2026-12-10T10:00:00Z",
+        finishedAt: "2026-12-10T11:00:00Z",
+        durationMin: 60,
+        totalTonnageKg: 320,
+        totalSets: 1,
+        note: "",
+        prs: [],
+        exercises: [
+          {
+            slot: "chest_flat",
+            exerciseId: "bench_db",
+            exerciseName: "Жим гантелей лежа",
+            unit: "кг ×2",
+            sets: [{ id: "s1", weightKg: 16, reps: 10, rir: 2, completed: true }],
+          },
+        ],
+      },
+    ]
+
+    const recomputed = recomputeWorkoutsPRs(logs)
+    const later = recomputed.find((l) => l.id === "w_later")
+    const earlier = recomputed.find((l) => l.id === "w_backfill")
+    expect(earlier?.prs).toEqual([])
+    expect(later?.prs.length).toBe(1)
+    expect(later?.prs[0]).toContain("20 кг ×2")
+
+    // Syncing myWeights after backfilling older lighter workout must keep latest chronological weight (20)
+    const synced = syncMyWeightsFromLogs(recomputed, { bench_db: "20" }, new Set(["bench_db"]))
+    expect(synced.bench_db).toBe("20")
+
+    // Deleting latest workout rolls myWeights back to the remaining older workout (16)
+    const afterDelete = syncMyWeightsFromLogs(
+      recomputed.filter((l) => l.id !== "w_later"),
+      synced,
+      new Set(["bench_db"]),
+    )
+    expect(afterDelete.bench_db).toBe("16")
   })
 })

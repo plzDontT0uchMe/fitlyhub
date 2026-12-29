@@ -59,11 +59,16 @@ export function SwapExerciseSheet(props: SwapExerciseSheetProps) {
 
   useEffect(() => {
     if (!props.slot) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") props.onClose()
     }
     window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener("keydown", onKey)
+    }
   }, [props.slot, props.onClose])
 
   if (!props.slot) return null

@@ -203,12 +203,25 @@ export interface AiCoachPatchV1 {
   weeklyFocus?: string[]
 }
 
+export interface TouchedSlotSnapshot {
+  slot: string
+  prevSelection?: string
+  prevTargetId: string
+  prevOverrideExisted: boolean
+  prevOverride?: CustomExerciseOverride
+  prevMyWeightExisted: boolean
+  prevMyWeight?: string
+}
+
 export interface PatchSnapshot {
-  selections: Record<string, string>
-  overrides: Record<string, CustomExerciseOverride>
-  myWeights: Record<string, string>
+  touchedSlots?: TouchedSlotSnapshot[]
+  prevNutritionOverride?: NutritionOverride
+  prevWeeklyFocus?: string[]
+  selections?: Record<string, string>
+  overrides?: Record<string, CustomExerciseOverride>
+  myWeights?: Record<string, string>
   nutritionOverride?: NutritionOverride
-  weeklyFocus: string[]
+  weeklyFocus?: string[]
 }
 
 export interface AppliedPatchRecord {
@@ -226,7 +239,7 @@ export interface ProfileState {
   myWeights: Record<string, string>
   overrides: Record<string, CustomExerciseOverride>
   customExercises: UserCustomExercise[]
-  activeDraft: ActiveWorkoutDraft | null
+  activeDrafts: Partial<Record<DayKey, ActiveWorkoutDraft>>
   workoutLogs: WorkoutLog[]
   measurements: MeasurementValues
   measurementsHistory: MeasurementEntry[]

@@ -159,22 +159,29 @@ export function evaluateProgression(
   }
 
   const requiredSets = Math.max(1, targetSets ?? ex.sets)
-  const allHitMax =
-    workingSets.length >= requiredSets &&
-    workingSets.every(
-      (set) =>
-        set.reps !== null &&
-        set.reps >= range.max &&
-        (set.rir === null || set.rir >= 0),
-    )
-
   const weights = workingSets
     .map((set) => set.weightKg)
     .filter((w): w is number => w !== null && w > 0)
   const topWeight = weights.length > 0 ? Math.max(...weights) : 0
   const step = getWeightStep(ex)
 
-  if (allHitMax) {
+  const qualifyingSets =
+    topWeight > 0
+      ? workingSets.filter(
+          (set) =>
+            (set.weightKg ?? 0) >= topWeight &&
+            set.reps !== null &&
+            set.reps >= range.max &&
+            (set.rir === null || set.rir >= 0),
+        )
+      : workingSets.filter(
+          (set) =>
+            set.reps !== null &&
+            set.reps >= range.max &&
+            (set.rir === null || set.rir >= 0),
+        )
+
+  if (qualifyingSets.length >= requiredSets) {
     const stepText = step === 1 ? "+1 кг" : "+2.5 кг"
     const suggested = topWeight > 0 ? Math.round((topWeight + step) * 10) / 10 : undefined
     return {
@@ -182,9 +189,20 @@ export function evaluateProgression(
       badge: topWeight > 0 ? `🔥 Пора ${stepText}` : "🔥 Можно усложнить",
       detail:
         suggested !== undefined
-          ? `Все ${workingSets.length} подх. ≥ ${range.max} повт. Пробуй ${suggested} ${ex.unit ?? "кг"}`
-          : `Все ${workingSets.length} подх. ≥ ${range.max} повт. — добавь нагрузку`,
+          ? `Все ${qualifyingSets.length} подх. с ${topWeight} ${ex.unit ?? "кг"} ≥ ${range.max} повт. Пробуй ${suggested} ${ex.unit ?? "кг"}`
+          : `Все ${qualifyingSets.length} подх. ≥ ${range.max} повт. — добавь нагрузку`,
       suggestedWeightKg: suggested,
+    }
+  }
+
+  const allDoneHitMax = workingSets.every(
+    (set) => set.reps !== null && set.reps >= range.max,
+  )
+  if (workingSets.length < requiredSets && allDoneHitMax) {
+    return {
+      kind: "focus",
+      badge: `Цель: ${requiredSets}×${range.max}`,
+      detail: `Выполнено ${workingSets.length}/${requiredSets} подх. на макс. повторах`,
     }
   }
 
@@ -249,7 +267,7 @@ export function detectWorkoutPRs(
     if (curMaxWeight > prevMaxWeight) {
       prs.push(`${ex.exerciseName}: рекорд веса ${curMaxWeight} ${ex.unit ?? "кг"}`)
     } else if (curMax1RM > prevMax1RM + 0.4) {
-      prs.push(`${ex.exerciseName}: рекорд e1RM ${curMax1RM} кг`)
+      prs.push(`${ex.exerciseName}: рекорд e1RM ${curMax1RM} ${ex.unit ?? "кг"}`)
     } else if (curBestVol > prevBestVol) {
       prs.push(`${ex.exerciseName}: рекорд объема подхода`)
     }
@@ -304,4 +322,106 @@ export function getExerciseHistory(
   }
 
   return items
+}
+
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, "0")
+  const day = String(d.getDate()).padStart(2, "0")
+  return `${y}-${m}-${day}`
+}
+
+export function computeStreak(activeDates: Set<string>, todayStr?: string): number {
+  const today = todayStr ?? formatLocalIsoDate(new Date())
+  const sorted = Array.from(activeDates)
+    .filter((d) => d <= today)
+    .sort()
+    .reverse()
+  if (sorted.length === 0) return 0
+
+  const yesterdayDate = new Date(`${today}T12:00:00`)
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+  const yesterday = formatLocalIsoDate(yesterdayDate)
+
+  if (sorted[0] !== today && sorted[0] !== yesterday) return 0
+
+  let streak = 1
+  const cursor = new Date(`${sorted[0]}T12:00:00`)
+  for (let i = 1; i < sorted.length; i++) {
+    cursor.setDate(cursor.getDate() - 1)
+    const expected = formatLocalIsoDate(cursor)
+    if (sorted[i] === expected) {
+      streak += 1
+    } else {
+      break
+    }
+  }
+  return streak
+}
+
+export function recomputeWorkoutsPRs(logs: WorkoutLog[]): WorkoutLog[] {
+  const chronological = [...logs].sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date)
+    if (a.finishedAt !== b.finishedAt) return a.finishedAt.localeCompare(b.finishedAt)
+    return a.id.localeCompare(b.id)
+  })
+  const prById = new Map<string, string[]>()
+  for (let i = 0; i < chronological.length; i++) {
+    const current = chronological[i]
+    const previous = chronological.slice(0, i)
+    prById.set(current.id, detectWorkoutPRs(current, previous))
+  }
+  return logs.map((w) => ({
+    ...w,
+    prs: prById.get(w.id) ?? [],
+  }))
+}
+
+export function syncMyWeightsFromLogs(
+  logs: WorkoutLog[],
+  existingWeights: Record<string, string>,
+  affectedExerciseIds?: Set<string>,
+): Record<string, string> {
+  const sortedDesc = [...logs].sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date)
+    return b.finishedAt.localeCompare(a.finishedAt)
+  })
+
+  const latestWeightByEx = new Map<string, number>()
+  for (const log of sortedDesc) {
+    for (const ex of log.exercises) {
+      if (latestWeightByEx.has(ex.exerciseId)) continue
+      const weights = ex.sets
+        .filter(
+          (s) =>
+            s.completed &&
+            !s.isWarmup &&
+            s.weightKg !== null &&
+            s.weightKg > 0 &&
+            (s.reps === null || s.reps > 0),
+        )
+        .map((s) => s.weightKg as number)
+      if (weights.length > 0) {
+        latestWeightByEx.set(ex.exerciseId, Math.max(...weights))
+      }
+    }
+  }
+
+  const nextWeights = { ...existingWeights }
+  if (affectedExerciseIds) {
+    for (const exId of affectedExerciseIds) {
+      const latest = latestWeightByEx.get(exId)
+      if (latest !== undefined) {
+        nextWeights[exId] = String(latest)
+      } else {
+        delete nextWeights[exId]
+      }
+    }
+    return nextWeights
+  }
+
+  for (const [exId, weight] of latestWeightByEx.entries()) {
+    nextWeights[exId] = String(weight)
+  }
+  return nextWeights
 }

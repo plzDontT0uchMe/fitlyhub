@@ -1,6 +1,13 @@
 import { useMemo, useState } from "react"
+import { NumericInput } from "../components/NumericInput"
 import { todayIsoDate } from "../db/storage"
-import { calculateTonnage, countCompletedSets } from "../domain/progression"
+import {
+  calculateTonnage,
+  computeStreak,
+  countCompletedSets,
+  recomputeWorkoutsPRs,
+  syncMyWeightsFromLogs,
+} from "../domain/progression"
 import type {
   ActivityEntry,
   ActivityType,
@@ -12,6 +19,7 @@ import type {
 interface CalendarPageProps {
   profileCfg: ProfileConfig
   profileState: ProfileState
+  onLogWorkoutForDate: (date: string) => void
   onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
   onToast: (message: string) => void
 }
@@ -46,34 +54,6 @@ function buildMonthGrid(year: number, monthIndex: number): Array<string | null> 
   for (let d = 1; d <= daysInMonth; d++) cells.push(formatIso(year, monthIndex, d))
   while (cells.length % 7 !== 0) cells.push(null)
   return cells
-}
-
-function computeStreak(activeDates: Set<string>): number {
-  if (activeDates.size === 0) return 0
-  const sorted = Array.from(activeDates).sort().reverse()
-  const today = todayIsoDate()
-  const yesterdayDate = new Date()
-  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
-  const yesterday = formatIso(
-    yesterdayDate.getFullYear(),
-    yesterdayDate.getMonth(),
-    yesterdayDate.getDate(),
-  )
-
-  if (sorted[0] !== today && sorted[0] !== yesterday) return 0
-
-  let streak = 1
-  let cursor = new Date(`${sorted[0]}T12:00:00`)
-  for (let i = 1; i < sorted.length; i++) {
-    cursor.setDate(cursor.getDate() - 1)
-    const expected = formatIso(cursor.getFullYear(), cursor.getMonth(), cursor.getDate())
-    if (sorted[i] === expected) {
-      streak += 1
-    } else {
-      break
-    }
-  }
-  return streak
 }
 
 export function CalendarPage(props: CalendarPageProps) {
@@ -139,14 +119,14 @@ export function CalendarPage(props: CalendarPageProps) {
     return {
       workoutsCount: monthWorkouts.length,
       tonnage: Math.round(tonnage),
-      streak: computeStreak(activeDates),
+      streak: computeStreak(activeDates, today),
       activeDaysInMonth: new Set([
         ...monthWorkouts.map((w) => w.date),
         ...monthActivities.map((a) => a.date),
       ]).size,
       groupAndPosture,
     }
-  }, [ps.workoutLogs, ps.activities, monthPrefix])
+  }, [ps.workoutLogs, ps.activities, monthPrefix, today])
 
   const shiftMonth = (delta: number) => {
     const d = new Date(viewYear, viewMonth + delta, 1)
@@ -190,9 +170,9 @@ export function CalendarPage(props: CalendarPageProps) {
 
   const handleSaveWorkoutMeta = (w: WorkoutLog) => {
     const nextDate = editDate || w.date
-    props.onUpdateProfile((prev) => ({
-      ...prev,
-      workoutLogs: prev.workoutLogs.map((item) =>
+    const affectedIds = new Set(w.exercises.map((ex) => ex.exerciseId))
+    props.onUpdateProfile((prev) => {
+      const updatedLogs = prev.workoutLogs.map((item) =>
         item.id === w.id
           ? {
               ...item,
@@ -200,8 +180,19 @@ export function CalendarPage(props: CalendarPageProps) {
               note: editNote.trim(),
             }
           : item,
-      ),
-    }))
+      )
+      const recomputedLogs = recomputeWorkoutsPRs(updatedLogs)
+      const nextMyWeights = syncMyWeightsFromLogs(
+        recomputedLogs,
+        prev.myWeights,
+        affectedIds,
+      )
+      return {
+        ...prev,
+        workoutLogs: recomputedLogs,
+        myWeights: nextMyWeights,
+      }
+    })
     if (nextDate !== selectedDate) {
       setSelectedDate(nextDate)
       const parts = nextDate.split("-")
@@ -219,21 +210,27 @@ export function CalendarPage(props: CalendarPageProps) {
     exIdx: number,
     setId: string,
     field: "weightKg" | "reps",
-    raw: string,
+    value: number | null,
   ) => {
-    const clean = raw.replace(",", ".").trim()
-    const num = clean ? Number(clean) : null
-    if (clean && (num === null || !Number.isFinite(num) || num < 0)) return
+    const sanitizedVal =
+      field === "reps" && value !== null
+        ? value <= 0
+          ? null
+          : Math.round(value)
+        : value
 
-    props.onUpdateProfile((prev) => ({
-      ...prev,
-      workoutLogs: prev.workoutLogs.map((w) => {
+    props.onUpdateProfile((prev) => {
+      let editedExId: string | null = null
+      const updatedLogs = prev.workoutLogs.map((w) => {
         if (w.id !== workoutId) return w
         const nextExercises = w.exercises.map((ex, idx) => {
           if (idx !== exIdx) return ex
+          editedExId = ex.exerciseId
           return {
             ...ex,
-            sets: ex.sets.map((s) => (s.id === setId ? { ...s, [field]: num } : s)),
+            sets: ex.sets.map((s) =>
+              s.id === setId ? { ...s, [field]: sanitizedVal } : s,
+            ),
           }
         })
         return {
@@ -242,22 +239,51 @@ export function CalendarPage(props: CalendarPageProps) {
           totalTonnageKg: calculateTonnage(nextExercises),
           totalSets: countCompletedSets(nextExercises),
         }
-      }),
-    }))
+      })
+
+      const recomputedLogs = recomputeWorkoutsPRs(updatedLogs)
+      const affectedIds = editedExId ? new Set([editedExId]) : undefined
+      const nextMyWeights = syncMyWeightsFromLogs(
+        recomputedLogs,
+        prev.myWeights,
+        affectedIds,
+      )
+      return {
+        ...prev,
+        workoutLogs: recomputedLogs,
+        myWeights: nextMyWeights,
+      }
+    })
   }
 
   const handleDeleteWorkout = (workoutId: string) => {
-    props.onUpdateProfile((prev) => ({
-      ...prev,
-      workoutLogs: prev.workoutLogs.filter((w) => w.id !== workoutId),
-    }))
+    props.onUpdateProfile((prev) => {
+      const target = prev.workoutLogs.find((w) => w.id === workoutId)
+      const affectedIds = target
+        ? new Set(target.exercises.map((e) => e.exerciseId))
+        : undefined
+      const remaining = prev.workoutLogs.filter((w) => w.id !== workoutId)
+      const recomputedLogs = recomputeWorkoutsPRs(remaining)
+      const nextMyWeights = syncMyWeightsFromLogs(
+        recomputedLogs,
+        prev.myWeights,
+        affectedIds,
+      )
+      return {
+        ...prev,
+        workoutLogs: recomputedLogs,
+        myWeights: nextMyWeights,
+      }
+    })
     setConfirmDeleteId(null)
     props.onToast("Тренировка удалена из календаря")
   }
 
   const dayWorkouts = workoutsByDate.get(selectedDate) ?? []
   const dayActivities = activitiesByDate.get(selectedDate) ?? []
-  const dayMeasurement = ps.measurementsHistory.find((m) => m.date === selectedDate)
+  const dayMeasurement = [...ps.measurementsHistory]
+    .reverse()
+    .find((m) => m.date === selectedDate)
 
   return (
     <section className="page active">
@@ -370,7 +396,15 @@ export function CalendarPage(props: CalendarPageProps) {
           <span>📅 {selectedDate}</span>
           {selectedDate === today && <span className="pill pill-hi">Сегодня</span>}
         </div>
-        <div className="card-sub">Быстро добавить активность за выбранную дату:</div>
+        <div className="card-sub">Быстро добавить тренировку или активность за выбранную дату:</div>
+
+        <button
+          type="button"
+          className="btn-primary backfill-workout-btn"
+          onClick={() => props.onLogWorkoutForDate(selectedDate)}
+        >
+          🏋️ Записать силовую за {selectedDate}
+        </button>
 
         <div className="quick-act-grid">
           <button
@@ -498,16 +532,18 @@ export function CalendarPage(props: CalendarPageProps) {
                     <div className="inline-edit-form" style={{ marginTop: 8 }}>
                       <div className="edit-grid">
                         <div className="field">
-                          <label>Дата</label>
+                          <label htmlFor={`cal-edit-date-${w.id}`}>Дата</label>
                           <input
+                            id={`cal-edit-date-${w.id}`}
                             type="date"
                             value={editDate}
                             onChange={(ev) => setEditDate(ev.target.value)}
                           />
                         </div>
                         <div className="field">
-                          <label>Заметка</label>
+                          <label htmlFor={`cal-edit-note-${w.id}`}>Заметка</label>
                           <input
+                            id={`cal-edit-note-${w.id}`}
                             type="text"
                             value={editNote}
                             onChange={(ev) => setEditNote(ev.target.value)}
@@ -536,32 +572,32 @@ export function CalendarPage(props: CalendarPageProps) {
                             {ex.sets.map((s, si) => (
                               <div key={s.id} className="logged-edit-set-row">
                                 <span>#{si + 1}</span>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={s.weightKg ?? ""}
-                                  onChange={(ev) =>
+                                <NumericInput
+                                  allowDecimal
+                                  ariaLabel={`${ex.exerciseName} вес подход ${si + 1}`}
+                                  value={s.weightKg}
+                                  onChange={(val) =>
                                     handleUpdateLoggedSet(
                                       w.id,
                                       exIdx,
                                       s.id,
                                       "weightKg",
-                                      ev.target.value,
+                                      val,
                                     )
                                   }
                                 />
                                 <span>×</span>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={s.reps ?? ""}
-                                  onChange={(ev) =>
+                                <NumericInput
+                                  allowDecimal={false}
+                                  ariaLabel={`${ex.exerciseName} повторы подход ${si + 1}`}
+                                  value={s.reps}
+                                  onChange={(val) =>
                                     handleUpdateLoggedSet(
                                       w.id,
                                       exIdx,
                                       s.id,
                                       "reps",
-                                      ev.target.value,
+                                      val,
                                     )
                                   }
                                 />

@@ -35,6 +35,10 @@ export function downloadBackupFile(state: AppState): string {
   return filename
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
 export function parseBackupJson(rawText: string): BackupImportResult | BackupImportError {
   let parsed: unknown
   try {
@@ -43,15 +47,25 @@ export function parseBackupJson(rawText: string): BackupImportResult | BackupImp
     return { ok: false, error: "Файл не является корректным JSON." }
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return { ok: false, error: "Неверная структура файла бэкапа." }
   }
 
-  const record = parsed as Record<string, unknown>
-  if (typeof record.profiles !== "object" || record.profiles === null) {
-    return { ok: false, error: "В бэкапе отсутствует раздел profiles." }
+  if (!isPlainObject(parsed.profiles)) {
+    return { ok: false, error: "В бэкапе отсутствует корректный раздел profiles." }
   }
 
-  const state = sanitizeAppState(record)
+  const hasValidProfile =
+    isPlainObject(parsed.profiles.dima) ||
+    isPlainObject(parsed.profiles.me) ||
+    isPlainObject(parsed.profiles.zhenya)
+  if (!hasValidProfile) {
+    return {
+      ok: false,
+      error: "В бэкапе отсутствуют данные профилей (ожидается dima или zhenya).",
+    }
+  }
+
+  const state = sanitizeAppState(parsed)
   return { ok: true, state }
 }

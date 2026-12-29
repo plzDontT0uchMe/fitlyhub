@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { ExerciseDetailModal } from "../components/ExerciseDetailModal"
 import { ExercisePhotoViewer } from "../components/ExercisePhotoViewer"
+import { NumericInput } from "../components/NumericInput"
 import { SwapExerciseSheet } from "../components/SwapExerciseSheet"
 import { getExerciseMedia } from "../data/exercise-media"
 import { getResolvedExercise, getSlotOptions } from "../data/profiles"
@@ -15,6 +16,8 @@ import {
   getScaledWeightText,
   getWeightStep,
   parseRepRange,
+  recomputeWorkoutsPRs,
+  syncMyWeightsFromLogs,
 } from "../domain/progression"
 import type {
   ActiveWorkoutDraft,
@@ -33,6 +36,8 @@ import type {
 interface WorkoutPageProps {
   profileCfg: ProfileConfig
   profileState: ProfileState
+  targetWorkoutDate: string | null
+  onClearTargetWorkoutDate: () => void
   onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
   onStartTimer: (seconds: number, label: string) => void
   onToast: (message: string) => void
@@ -68,6 +73,9 @@ function buildDraftExercise(
         rir: null,
         completed: false,
       })
+    }
+    while (sets.length > ex.sets && !sets[sets.length - 1].completed) {
+      sets.pop()
     }
     return {
       ...existing,
@@ -108,10 +116,7 @@ function buildDraftForDay(
   profileState: ProfileState,
   day: DayKey,
 ): ActiveWorkoutDraft {
-  const existing =
-    profileState.activeDraft && profileState.activeDraft.day === day
-      ? profileState.activeDraft
-      : null
+  const existing = profileState.activeDrafts[day] ?? null
 
   const exercises = profileCfg.daySlots[day].map((slot) => {
     const match = existing?.exercises.find((e) => e.slot === slot)
@@ -136,6 +141,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
   const [saveDate, setSaveDate] = useState(todayIsoDate())
   const [saveDuration, setSaveDuration] = useState("55")
   const [saveNote, setSaveNote] = useState("")
+  const [confirmAction, setConfirmAction] = useState<"draft" | "plan" | null>(null)
   const [nowTick, setNowTick] = useState(Date.now())
 
   const draft = useMemo(
@@ -156,13 +162,27 @@ export function WorkoutPage(props: WorkoutPageProps) {
     [draft.exercises],
   )
 
-  const hasLiveSession = ps.activeDraft !== null && ps.activeDraft.day === ps.day && completedSetsCount > 0
+  const hasLiveSession = Boolean(ps.activeDrafts[ps.day]) && completedSetsCount > 0
 
   useEffect(() => {
     if (!hasLiveSession) return
     const id = window.setInterval(() => setNowTick(Date.now()), 30000)
     return () => window.clearInterval(id)
   }, [hasLiveSession])
+
+  useEffect(() => {
+    if (!saveModalOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setSaveModalOpen(false)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [saveModalOpen])
 
   const elapsedMin = hasLiveSession
     ? Math.max(1, Math.round((nowTick - new Date(draft.startedAt).getTime()) / 60000))
@@ -188,20 +208,22 @@ export function WorkoutPage(props: WorkoutPageProps) {
   const mutateDraft = (updater: (cur: ActiveWorkoutDraft) => ActiveWorkoutDraft) => {
     props.onUpdateProfile((prev) => {
       const baseDraft = buildDraftForDay(cfg, prev, prev.day)
-      const startedAt =
-        prev.activeDraft && prev.activeDraft.day === prev.day
-          ? prev.activeDraft.startedAt
-          : new Date().toISOString()
+      const existing = prev.activeDrafts[prev.day]
+      const startedAt = existing ? existing.startedAt : new Date().toISOString()
       const nextDraft = updater({ ...baseDraft, startedAt })
       return {
         ...prev,
-        activeDraft: nextDraft,
+        activeDrafts: {
+          ...prev.activeDrafts,
+          [prev.day]: nextDraft,
+        },
       }
     })
   }
 
   const handleSelectDay = (day: DayKey) => {
     if (day === ps.day) return
+    setConfirmAction(null)
     props.onUpdateProfile((prev) => ({
       ...prev,
       day,
@@ -219,9 +241,8 @@ export function WorkoutPage(props: WorkoutPageProps) {
     slot: string,
     setId: string,
     field: "weightKg" | "reps" | "rir",
-    raw: string,
+    val: number | null,
   ) => {
-    const val = parseOptionalNumber(raw)
     mutateDraft((cur) => ({
       ...cur,
       exercises: cur.exercises.map((ex) => {
@@ -352,7 +373,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
       props.onToast("Отметь хотя бы один выполненный подход (✓)")
       return
     }
-    setSaveDate(todayIsoDate())
+    setSaveDate(props.targetWorkoutDate ?? todayIsoDate())
     const mins = Math.max(10, Math.min(240, elapsedMin || 50))
     setSaveDuration(String(mins))
     setSaveNote(draft.note)
@@ -361,8 +382,10 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
   const previewPRs = useMemo(() => {
     if (!saveModalOpen) return []
-    return detectWorkoutPRs({ exercises: draft.exercises }, ps.workoutLogs)
-  }, [saveModalOpen, draft.exercises, ps.workoutLogs])
+    const targetDate = saveDate || props.targetWorkoutDate || todayIsoDate()
+    const priorLogs = ps.workoutLogs.filter((log) => log.date <= targetDate)
+    return detectWorkoutPRs({ exercises: draft.exercises }, priorLogs)
+  }, [saveModalOpen, saveDate, props.targetWorkoutDate, draft.exercises, ps.workoutLogs])
 
   const handleConfirmSaveWorkout = () => {
     const completedExercises = draft.exercises.map((ex) => ({
@@ -373,12 +396,14 @@ export function WorkoutPage(props: WorkoutPageProps) {
     const durationMin = Math.max(5, Math.min(300, parseInt(saveDuration, 10) || 45))
     const tonnage = calculateTonnage(nonEmpty)
     const totalSets = countCompletedSets(nonEmpty)
-    const prs = detectWorkoutPRs({ exercises: nonEmpty }, ps.workoutLogs)
+    const targetDate = saveDate || props.targetWorkoutDate || todayIsoDate()
+    const priorLogs = ps.workoutLogs.filter((l) => l.date <= targetDate)
+    const prs = detectWorkoutPRs({ exercises: nonEmpty }, priorLogs)
 
     const log: WorkoutLog = {
       id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       profileId: cfg.id,
-      date: saveDate || todayIsoDate(),
+      date: targetDate,
       day: ps.day,
       startedAt: draft.startedAt,
       finishedAt: new Date().toISOString(),
@@ -390,25 +415,23 @@ export function WorkoutPage(props: WorkoutPageProps) {
       prs,
     }
 
+    const affectedIds = new Set(nonEmpty.map((e) => e.exerciseId))
+
     props.onUpdateProfile((prev) => {
-      const nextMyWeights = { ...prev.myWeights }
-      for (const ex of nonEmpty) {
-        const weights = ex.sets
-          .filter((s) => !s.isWarmup && s.weightKg !== null && s.weightKg > 0)
-          .map((s) => s.weightKg as number)
-        if (weights.length > 0) {
-          nextMyWeights[ex.exerciseId] = String(Math.max(...weights))
-        }
-      }
+      const nextLogs = recomputeWorkoutsPRs([log, ...prev.workoutLogs])
+      const nextMyWeights = syncMyWeightsFromLogs(nextLogs, prev.myWeights, affectedIds)
+      const nextDrafts = { ...prev.activeDrafts }
+      delete nextDrafts[prev.day]
       return {
         ...prev,
         myWeights: nextMyWeights,
-        activeDraft: null,
-        workoutLogs: [log, ...prev.workoutLogs],
+        activeDrafts: nextDrafts,
+        workoutLogs: nextLogs,
       }
     })
 
     setSaveModalOpen(false)
+    props.onClearTargetWorkoutDate()
     props.onToast(
       prs.length > 0
         ? `Тренировка сохранена! 🏆 Новых PR: ${prs.length}`
@@ -417,10 +440,15 @@ export function WorkoutPage(props: WorkoutPageProps) {
   }
 
   const handleResetDraft = () => {
-    props.onUpdateProfile((prev) => ({
-      ...prev,
-      activeDraft: null,
-    }))
+    props.onUpdateProfile((prev) => {
+      const nextDrafts = { ...prev.activeDrafts }
+      delete nextDrafts[prev.day]
+      return {
+        ...prev,
+        activeDrafts: nextDrafts,
+      }
+    })
+    setConfirmAction(null)
     props.onToast(`Черновик дня ${ps.day} сброшен`)
   }
 
@@ -433,8 +461,9 @@ export function WorkoutPage(props: WorkoutPageProps) {
       ...prev,
       selections: defaults,
       overrides: {},
-      activeDraft: null,
+      activeDrafts: {},
     }))
+    setConfirmAction(null)
     props.onToast("План возвращен к базовому")
   }
 
@@ -442,19 +471,22 @@ export function WorkoutPage(props: WorkoutPageProps) {
     props.onUpdateProfile((prev) => {
       const nextSelections = { ...prev.selections, [slot]: exerciseId }
       const updatedState = { ...prev, selections: nextSelections }
-      const nextDraft =
-        prev.activeDraft && prev.activeDraft.day === prev.day
-          ? {
-              ...prev.activeDraft,
-              exercises: prev.activeDraft.exercises.map((ex) =>
+      const currentDayDraft = prev.activeDrafts[prev.day]
+      const nextDrafts = currentDayDraft
+        ? {
+            ...prev.activeDrafts,
+            [prev.day]: {
+              ...currentDayDraft,
+              exercises: currentDayDraft.exercises.map((ex) =>
                 ex.slot === slot ? buildDraftExercise(cfg, updatedState, slot) : ex,
               ),
-            }
-          : prev.activeDraft
+            },
+          }
+        : prev.activeDrafts
       return {
         ...prev,
         selections: nextSelections,
-        activeDraft: nextDraft,
+        activeDrafts: nextDrafts,
       }
     })
     setSwapSlot(null)
@@ -467,10 +499,30 @@ export function WorkoutPage(props: WorkoutPageProps) {
     props.onUpdateProfile((prev) => {
       const nextCustom = [...prev.customExercises, created]
       const nextSelections = { ...prev.selections, [created.slot]: created.id }
+      const updatedState = {
+        ...prev,
+        customExercises: nextCustom,
+        selections: nextSelections,
+      }
+      const currentDayDraft = prev.activeDrafts[prev.day]
+      const nextDrafts = currentDayDraft
+        ? {
+            ...prev.activeDrafts,
+            [prev.day]: {
+              ...currentDayDraft,
+              exercises: currentDayDraft.exercises.map((ex) =>
+                ex.slot === created.slot
+                  ? buildDraftExercise(cfg, updatedState, created.slot)
+                  : ex,
+              ),
+            },
+          }
+        : prev.activeDrafts
       return {
         ...prev,
         customExercises: nextCustom,
         selections: nextSelections,
+        activeDrafts: nextDrafts,
       }
     })
     setSwapSlot(null)
@@ -484,10 +536,31 @@ export function WorkoutPage(props: WorkoutPageProps) {
       if (nextSelections[slot] === exerciseId) {
         nextSelections[slot] = cfg.pools[slot].options[0].id
       }
+      const updatedState = {
+        ...prev,
+        customExercises: nextCustom,
+        selections: nextSelections,
+      }
+      const nextDrafts = { ...prev.activeDrafts }
+      for (const dayKey of ["A", "B", "C"] as DayKey[]) {
+        const d = nextDrafts[dayKey]
+        if (!d) continue
+        if (d.exercises.some((ex) => ex.exerciseId === exerciseId)) {
+          nextDrafts[dayKey] = {
+            ...d,
+            exercises: d.exercises.map((ex) =>
+              ex.exerciseId === exerciseId
+                ? buildDraftExercise(cfg, updatedState, ex.slot)
+                : ex,
+            ),
+          }
+        }
+      }
       return {
         ...prev,
         customExercises: nextCustom,
         selections: nextSelections,
+        activeDrafts: nextDrafts,
       }
     })
     props.onToast("Своё упражнение удалено")
@@ -524,18 +597,39 @@ export function WorkoutPage(props: WorkoutPageProps) {
     <section className="page active">
       {/* Day switcher */}
       <div className="day-bar">
-        {(["A", "B", "C"] as DayKey[]).map((day) => (
-          <button
-            key={day}
-            type="button"
-            className={`day-btn ${ps.day === day ? "active" : ""}`}
-            onClick={() => handleSelectDay(day)}
-          >
-            <strong>День {day}</strong>
-            <span>{cfg.dayLabels[day]}</span>
-          </button>
-        ))}
+        {(["A", "B", "C"] as DayKey[]).map((day) => {
+          const dayDraft = ps.activeDrafts[day]
+          const hasDraftDone =
+            dayDraft !== undefined && countCompletedSets(dayDraft.exercises) > 0
+          return (
+            <button
+              key={day}
+              type="button"
+              className={`day-btn ${ps.day === day ? "active" : ""}`}
+              onClick={() => handleSelectDay(day)}
+            >
+              {hasDraftDone && (
+                <span className="day-draft-dot" title="Есть выполненные подходы" />
+              )}
+              <strong>День {day}</strong>
+              <span>{cfg.dayLabels[day]}</span>
+            </button>
+          )
+        })}
       </div>
+
+      {props.targetWorkoutDate && props.targetWorkoutDate !== todayIsoDate() && (
+        <div className="target-date-banner">
+          <span>📅 Запись за {props.targetWorkoutDate}</span>
+          <button
+            type="button"
+            className="btn-inline"
+            onClick={props.onClearTargetWorkoutDate}
+          >
+            × Сегодня
+          </button>
+        </div>
+      )}
 
       {/* Meta strip */}
       <div className="meta-strip">
@@ -730,6 +824,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
               <div className="guide-strip">
                 <span>
                   Ориентир ({levelLabel}): <strong>{guideW}</strong>
+                  {exDef.unit && !guideW.includes(exDef.unit) ? ` (${exDef.unit})` : ""}
                 </span>
                 <button
                   type="button"
@@ -745,7 +840,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                 <div className="set-table-head">
                   <span>#</span>
                   <span>Прошло</span>
-                  <span>Вес ({exDef.unit ?? "кг"})</span>
+                  <span>Вес</span>
                   <span>Повт.</span>
                   <span>RIR</span>
                   <span>✓</span>
@@ -755,12 +850,19 @@ export function WorkoutPage(props: WorkoutPageProps) {
                   const prevLabel = prevSet
                     ? `${prevSet.weightKg ?? "BW"}×${prevSet.reps ?? "?"}`
                     : "—"
+                  const savedMyWeight = parseOptionalNumber(ps.myWeights[exDef.id] ?? "")
+                  const fallbackStepWeight =
+                    prevSet?.weightKg ??
+                    savedMyWeight ??
+                    (exDef.w ? exDef.w[ps.level][0] : 0)
                   const placeholderW =
                     prevSet?.weightKg !== null && prevSet?.weightKg !== undefined
                       ? String(prevSet.weightKg)
-                      : exDef.w
-                        ? String(exDef.w[ps.level][0])
-                        : "0"
+                      : savedMyWeight !== null
+                        ? String(savedMyWeight)
+                        : exDef.w
+                          ? String(exDef.w[ps.level][0])
+                          : "0"
                   return (
                     <div
                       key={set.id}
@@ -778,21 +880,20 @@ export function WorkoutPage(props: WorkoutPageProps) {
                               slot,
                               set.id,
                               -step,
-                              prevSet?.weightKg ?? (exDef.w ? exDef.w[ps.level][0] : 0),
+                              fallbackStepWeight,
                             )
                           }
                         >
                           −
                         </button>
-                        <input
-                          type="text"
-                          inputMode="decimal"
+                        <NumericInput
+                          allowDecimal
                           className="set-input weight"
-                          aria-label={`Вес подход ${setIdx + 1}`}
+                          ariaLabel={`Вес подход ${setIdx + 1}`}
                           placeholder={placeholderW}
-                          value={set.weightKg !== null ? String(set.weightKg) : ""}
-                          onChange={(ev) =>
-                            handleSetField(slot, set.id, "weightKg", ev.target.value)
+                          value={set.weightKg}
+                          onChange={(val) =>
+                            handleSetField(slot, set.id, "weightKg", val)
                           }
                         />
                         <button
@@ -804,39 +905,38 @@ export function WorkoutPage(props: WorkoutPageProps) {
                               slot,
                               set.id,
                               step,
-                              prevSet?.weightKg ?? (exDef.w ? exDef.w[ps.level][0] : 0),
+                              fallbackStepWeight,
                             )
                           }
                         >
                           +
                         </button>
                       </div>
-                      <input
-                        type="text"
-                        inputMode="numeric"
+                      <NumericInput
+                        allowDecimal={false}
                         className="set-input reps"
-                        aria-label={`Повторы подход ${setIdx + 1}`}
+                        ariaLabel={`Повторы подход ${setIdx + 1}`}
                         placeholder={String(prevSet?.reps ?? range.min)}
-                        value={set.reps !== null ? String(set.reps) : ""}
-                        onChange={(ev) =>
-                          handleSetField(slot, set.id, "reps", ev.target.value)
+                        value={set.reps}
+                        onChange={(val) =>
+                          handleSetField(slot, set.id, "reps", val)
                         }
                       />
-                      <input
-                        type="text"
-                        inputMode="decimal"
+                      <NumericInput
+                        allowDecimal
                         className="set-input rir"
-                        aria-label={`RIR подход ${setIdx + 1}`}
+                        ariaLabel={`RIR подход ${setIdx + 1}`}
                         placeholder="—"
-                        value={set.rir !== null ? String(set.rir) : ""}
-                        onChange={(ev) =>
-                          handleSetField(slot, set.id, "rir", ev.target.value)
+                        value={set.rir}
+                        onChange={(val) =>
+                          handleSetField(slot, set.id, "rir", val)
                         }
                       />
                       <button
                         type="button"
                         className={`set-check-btn ${set.completed ? "checked" : ""}`}
                         aria-label={`Завершить подход ${setIdx + 1}`}
+                        aria-pressed={set.completed}
                         onClick={() =>
                           handleToggleSetDone(slot, setIdx, exDef, prevSet)
                         }
@@ -902,13 +1002,61 @@ export function WorkoutPage(props: WorkoutPageProps) {
           ✅ Сохранить тренировку в календарь ({completedSetsCount} подх. · {Math.round(currentTonnage)} кг)
         </button>
         <div className="day-footer-actions">
-          <button type="button" className="btn-secondary" onClick={handleResetDraft}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setConfirmAction("draft")}
+          >
             ↺ Сбросить черновик
           </button>
-          <button type="button" className="btn-secondary" onClick={handleResetPlan}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setConfirmAction("plan")}
+          >
             Восстановить базовый план
           </button>
         </div>
+
+        {confirmAction === "draft" && (
+          <div className="confirm-bar">
+            <span>Сбросить незавершённый черновик дня {ps.day}?</span>
+            <button
+              type="button"
+              className="btn-danger-solid"
+              onClick={handleResetDraft}
+            >
+              Да, сбросить
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => setConfirmAction(null)}
+            >
+              Отмена
+            </button>
+          </div>
+        )}
+
+        {confirmAction === "plan" && (
+          <div className="confirm-bar">
+            <span>Вернуть базовые упражнения и параметры?</span>
+            <button
+              type="button"
+              className="btn-danger-solid"
+              onClick={handleResetPlan}
+            >
+              Да, восстановить
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => setConfirmAction(null)}
+            >
+              Отмена
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Save Summary Modal */}
@@ -928,6 +1076,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
               <button
                 type="button"
                 className="close-btn"
+                aria-label="Закрыть"
                 onClick={() => setSaveModalOpen(false)}
               >
                 ✕

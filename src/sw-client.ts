@@ -32,18 +32,33 @@ function getActiveWorker(): ServiceWorker | null {
   return navigator.serviceWorker.controller
 }
 
+async function resolveActiveWorker(timeoutMs = 2000): Promise<ServiceWorker | null> {
+  const controller = getActiveWorker()
+  if (controller) return controller
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return null
+  }
+  try {
+    const reg = await Promise.race([
+      navigator.serviceWorker.getRegistration(),
+      new Promise<undefined>((resolve) => {
+        setTimeout(() => resolve(undefined), timeoutMs)
+      }),
+    ])
+    return reg?.active ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function requestSwCacheStatus(): Promise<void> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
     return
   }
-  const active = getActiveWorker()
-  if (active) {
-    active.postMessage({ type: "GET_CACHE_STATUS" })
-    return
-  }
+  const active = await resolveActiveWorker(2000)
+  if (!active) return
   try {
-    const reg = await navigator.serviceWorker.ready
-    reg.active?.postMessage({ type: "GET_CACHE_STATUS" })
+    active.postMessage({ type: "GET_CACHE_STATUS" })
   } catch {
     // SW not ready yet
   }
@@ -53,15 +68,14 @@ export async function requestWarmSwImages(): Promise<void> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
     return
   }
-  emitStatus({ ...latestStatus, warming: true })
-  const active = getActiveWorker()
-  if (active) {
-    active.postMessage({ type: "WARM_IMAGES" })
+  const active = await resolveActiveWorker(2000)
+  if (!active) {
+    emitStatus({ ...latestStatus, warming: false })
     return
   }
+  emitStatus({ ...latestStatus, warming: true })
   try {
-    const reg = await navigator.serviceWorker.ready
-    reg.active?.postMessage({ type: "WARM_IMAGES" })
+    active.postMessage({ type: "WARM_IMAGES" })
   } catch {
     emitStatus({ ...latestStatus, warming: false })
   }

@@ -4,6 +4,7 @@ import type {
   ActiveWorkoutExercise,
   ActivityEntry,
   ActivityType,
+  AiCoachSlotChange,
   AppState,
   AppliedPatchRecord,
   CustomExerciseOverride,
@@ -13,10 +14,13 @@ import type {
   MeasurementEntry,
   MeasurementValues,
   MuscleKey,
+  NutritionOverride,
+  PatchSnapshot,
   ProfileId,
   ProfileState,
   SetLog,
   ThemeMode,
+  TouchedSlotSnapshot,
   UserCustomExercise,
   WorkoutLog,
 } from "../types/models"
@@ -26,11 +30,14 @@ const DB_VERSION = 1
 const STORE_NAME = "app_state"
 const ROOT_KEY = "root"
 
+export const DEFAULT_BASELINE_DATE = "2026-12-05"
 export const LEGACY_KEY_V2 = "fb_plan_v2"
 export const LEGACY_KEY_V1 = "fb_plan_v1"
 export const FALLBACK_STORAGE_KEY = "fb_pro_state_v3"
 
 let memoryFallback: AppState | null = null
+let pendingSaveState: AppState | null = null
+let saveDrainPromise: Promise<void> | null = null
 
 export function todayIsoDate(): string {
   const now = new Date()
@@ -45,7 +52,7 @@ export function createDefaultProfileState(profileId: ProfileId): ProfileState {
   const baseline: MeasurementEntry = {
     id: `baseline_${profileId}`,
     profileId,
-    date: todayIsoDate(),
+    date: DEFAULT_BASELINE_DATE,
     isBaseline: true,
     note: "Исходные замеры",
     values: { ...defaults },
@@ -59,7 +66,7 @@ export function createDefaultProfileState(profileId: ProfileId): ProfileState {
     myWeights: {},
     overrides: {},
     customExercises: [],
-    activeDraft: null,
+    activeDrafts: {},
     workoutLogs: [],
     measurements: defaults,
     measurementsHistory: [baseline],
@@ -155,28 +162,33 @@ function sanitizeStringRecord(raw: unknown): Record<string, string> {
   return out
 }
 
+function sanitizeSingleOverride(raw: unknown): CustomExerciseOverride | null {
+  if (!isRecord(raw)) return null
+  const item: CustomExerciseOverride = {}
+  if (typeof raw.sets === "number" && Number.isInteger(raw.sets) && raw.sets >= 1 && raw.sets <= 12) {
+    item.sets = raw.sets
+  }
+  if (typeof raw.reps === "string" && raw.reps.trim().length > 0) {
+    item.reps = raw.reps.trim()
+  }
+  if (typeof raw.rest === "number" && Number.isFinite(raw.rest) && raw.rest >= 15 && raw.rest <= 600) {
+    item.rest = Math.round(raw.rest)
+  }
+  if (typeof raw.rir === "string" && raw.rir.trim().length > 0) {
+    item.rir = raw.rir.trim()
+  }
+  if (typeof raw.coachNote === "string" && raw.coachNote.trim().length > 0) {
+    item.coachNote = raw.coachNote.trim()
+  }
+  return Object.keys(item).length > 0 ? item : null
+}
+
 function sanitizeOverrides(raw: unknown): Record<string, CustomExerciseOverride> {
   if (!isRecord(raw)) return {}
   const out: Record<string, CustomExerciseOverride> = {}
   for (const [k, v] of Object.entries(raw)) {
-    if (!isRecord(v)) continue
-    const item: CustomExerciseOverride = {}
-    if (typeof v.sets === "number" && Number.isInteger(v.sets) && v.sets >= 1 && v.sets <= 12) {
-      item.sets = v.sets
-    }
-    if (typeof v.reps === "string" && v.reps.trim().length > 0) {
-      item.reps = v.reps.trim()
-    }
-    if (typeof v.rest === "number" && Number.isFinite(v.rest) && v.rest >= 15 && v.rest <= 600) {
-      item.rest = Math.round(v.rest)
-    }
-    if (typeof v.rir === "string" && v.rir.trim().length > 0) {
-      item.rir = v.rir.trim()
-    }
-    if (typeof v.coachNote === "string" && v.coachNote.trim().length > 0) {
-      item.coachNote = v.coachNote.trim()
-    }
-    if (Object.keys(item).length > 0) {
+    const item = sanitizeSingleOverride(v)
+    if (item) {
       out[k] = item
     }
   }
@@ -382,6 +394,116 @@ function sanitizeCustomExercises(raw: unknown): UserCustomExercise[] {
     .filter((c): c is UserCustomExercise => c !== null)
 }
 
+function sanitizeActiveDrafts(
+  rawDrafts: unknown,
+  rawLegacyDraft: unknown,
+): Partial<Record<DayKey, ActiveWorkoutDraft>> {
+  const out: Partial<Record<DayKey, ActiveWorkoutDraft>> = {}
+  if (isRecord(rawDrafts)) {
+    for (const day of ["A", "B", "C"] as DayKey[]) {
+      const sanitized = sanitizeActiveDraft(rawDrafts[day])
+      if (sanitized) {
+        out[day] = { ...sanitized, day }
+      }
+    }
+  }
+  const legacy = sanitizeActiveDraft(rawLegacyDraft)
+  if (legacy && !out[legacy.day]) {
+    out[legacy.day] = legacy
+  }
+  return out
+}
+
+function sanitizeNutritionOverride(raw: unknown): NutritionOverride | undefined {
+  if (!isRecord(raw)) return undefined
+  const kcalDelta =
+    typeof raw.kcalDelta === "number" && Number.isFinite(raw.kcalDelta)
+      ? Math.round(raw.kcalDelta)
+      : undefined
+  const coachTip = typeof raw.coachTip === "string" ? raw.coachTip : undefined
+  const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : undefined
+  if (kcalDelta === undefined && coachTip === undefined && updatedAt === undefined) {
+    return undefined
+  }
+  return { kcalDelta, coachTip, updatedAt }
+}
+
+function sanitizeSlotChanges(raw: unknown): AiCoachSlotChange[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: AiCoachSlotChange[] = []
+  for (const el of raw) {
+    if (!isRecord(el)) continue
+    if (typeof el.slot !== "string" || el.slot.trim().length === 0) continue
+    const ch: AiCoachSlotChange = { slot: el.slot.trim() }
+    if (typeof el.selectExerciseId === "string" && el.selectExerciseId.trim().length > 0) {
+      ch.selectExerciseId = el.selectExerciseId.trim()
+    }
+    if (
+      typeof el.sets === "number" &&
+      Number.isInteger(el.sets) &&
+      el.sets >= 1 &&
+      el.sets <= 12
+    ) {
+      ch.sets = el.sets
+    }
+    if (typeof el.reps === "string" && el.reps.trim().length > 0) {
+      ch.reps = el.reps.trim()
+    }
+    if (
+      typeof el.restSec === "number" &&
+      Number.isFinite(el.restSec) &&
+      el.restSec >= 15 &&
+      el.restSec <= 600
+    ) {
+      ch.restSec = Math.round(el.restSec)
+    }
+    if (typeof el.rir === "string" && el.rir.trim().length > 0) {
+      ch.rir = el.rir.trim()
+    }
+    if (
+      typeof el.recommendedWeightKg === "number" &&
+      Number.isFinite(el.recommendedWeightKg) &&
+      el.recommendedWeightKg >= 0 &&
+      el.recommendedWeightKg <= 500
+    ) {
+      ch.recommendedWeightKg = Math.round(el.recommendedWeightKg * 10) / 10
+    }
+    if (typeof el.coachNote === "string") {
+      ch.coachNote = el.coachNote.trim()
+    }
+    out.push(ch)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function sanitizeTouchedSlots(raw: unknown): TouchedSlotSnapshot[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: TouchedSlotSnapshot[] = []
+  for (const el of raw) {
+    if (!isRecord(el)) continue
+    if (typeof el.slot !== "string" || typeof el.prevTargetId !== "string") continue
+    const prevOverrideExisted = el.prevOverrideExisted === true
+    const prevOverride = prevOverrideExisted
+      ? sanitizeSingleOverride(el.prevOverride) ?? undefined
+      : undefined
+    const prevMyWeightExisted = el.prevMyWeightExisted === true
+    const prevMyWeight =
+      prevMyWeightExisted && typeof el.prevMyWeight === "string"
+        ? el.prevMyWeight
+        : undefined
+    out.push({
+      slot: el.slot,
+      prevSelection: typeof el.prevSelection === "string" ? el.prevSelection : undefined,
+      prevTargetId: el.prevTargetId,
+      prevOverrideExisted,
+      prevOverride,
+      prevMyWeightExisted,
+      prevMyWeight,
+    })
+  }
+  return out
+}
+
 function sanitizeAppliedPatches(raw: unknown): AppliedPatchRecord[] {
   if (!Array.isArray(raw)) return []
   return raw
@@ -401,6 +523,41 @@ function sanitizeAppliedPatches(raw: unknown): AppliedPatchRecord[] {
       const patchProfile = parseProfileId(patchObj.profileId)
       if (!patchProfile) return null
 
+      const nutritionRaw = isRecord(patchObj.nutrition) ? patchObj.nutrition : null
+      const nutrition = nutritionRaw
+        ? {
+            kcalDelta:
+              typeof nutritionRaw.kcalDelta === "number" &&
+              Number.isFinite(nutritionRaw.kcalDelta)
+                ? Math.round(nutritionRaw.kcalDelta)
+                : undefined,
+            coachTip:
+              typeof nutritionRaw.coachTip === "string"
+                ? nutritionRaw.coachTip
+                : undefined,
+          }
+        : undefined
+
+      const touchedSlots = sanitizeTouchedSlots(snap.touchedSlots)
+      const previousSnapshot: PatchSnapshot = {
+        touchedSlots,
+        prevNutritionOverride: sanitizeNutritionOverride(
+          snap.prevNutritionOverride ?? snap.nutritionOverride,
+        ),
+        prevWeeklyFocus: Array.isArray(snap.prevWeeklyFocus)
+          ? snap.prevWeeklyFocus.filter((x): x is string => typeof x === "string")
+          : Array.isArray(snap.weeklyFocus)
+            ? snap.weeklyFocus.filter((x): x is string => typeof x === "string")
+            : [],
+        selections: isRecord(snap.selections) ? sanitizeStringRecord(snap.selections) : undefined,
+        overrides: isRecord(snap.overrides) ? sanitizeOverrides(snap.overrides) : undefined,
+        myWeights: isRecord(snap.myWeights) ? sanitizeStringRecord(snap.myWeights) : undefined,
+        nutritionOverride: sanitizeNutritionOverride(snap.nutritionOverride),
+        weeklyFocus: Array.isArray(snap.weeklyFocus)
+          ? snap.weeklyFocus.filter((x): x is string => typeof x === "string")
+          : undefined,
+      }
+
       return {
         id: item.id,
         appliedAt: item.appliedAt,
@@ -408,49 +565,13 @@ function sanitizeAppliedPatches(raw: unknown): AppliedPatchRecord[] {
           version: 1,
           profileId: patchProfile,
           summary: patchObj.summary,
-          slotChanges: Array.isArray(patchObj.slotChanges)
-            ? (patchObj.slotChanges as AppliedPatchRecord["patch"]["slotChanges"])
-            : undefined,
-          nutrition: isRecord(patchObj.nutrition)
-            ? {
-                kcalDelta:
-                  typeof patchObj.nutrition.kcalDelta === "number"
-                    ? patchObj.nutrition.kcalDelta
-                    : undefined,
-                coachTip:
-                  typeof patchObj.nutrition.coachTip === "string"
-                    ? patchObj.nutrition.coachTip
-                    : undefined,
-              }
-            : undefined,
+          slotChanges: sanitizeSlotChanges(patchObj.slotChanges),
+          nutrition,
           weeklyFocus: Array.isArray(patchObj.weeklyFocus)
             ? patchObj.weeklyFocus.filter((x): x is string => typeof x === "string")
             : undefined,
         },
-        previousSnapshot: {
-          selections: sanitizeStringRecord(snap.selections),
-          overrides: sanitizeOverrides(snap.overrides),
-          myWeights: sanitizeStringRecord(snap.myWeights),
-          nutritionOverride: isRecord(snap.nutritionOverride)
-            ? {
-                kcalDelta:
-                  typeof snap.nutritionOverride.kcalDelta === "number"
-                    ? snap.nutritionOverride.kcalDelta
-                    : undefined,
-                coachTip:
-                  typeof snap.nutritionOverride.coachTip === "string"
-                    ? snap.nutritionOverride.coachTip
-                    : undefined,
-                updatedAt:
-                  typeof snap.nutritionOverride.updatedAt === "string"
-                    ? snap.nutritionOverride.updatedAt
-                    : undefined,
-              }
-            : undefined,
-          weeklyFocus: Array.isArray(snap.weeklyFocus)
-            ? snap.weeklyFocus.filter((x): x is string => typeof x === "string")
-            : [],
-        },
+        previousSnapshot,
       }
     })
     .filter((rec): rec is AppliedPatchRecord => rec !== null)
@@ -483,7 +604,7 @@ export function sanitizeProfileState(
           {
             id: `baseline_${profileId}`,
             profileId,
-            date: todayIsoDate(),
+            date: DEFAULT_BASELINE_DATE,
             isBaseline: true,
             note: "Исходные замеры",
             values: { ...measurements },
@@ -495,24 +616,6 @@ export function sanitizeProfileState(
     ...sanitizeStringRecord(raw.selections),
   }
 
-  const nutritionOverride = isRecord(raw.nutritionOverride)
-    ? {
-        kcalDelta:
-          typeof raw.nutritionOverride.kcalDelta === "number" &&
-          Number.isFinite(raw.nutritionOverride.kcalDelta)
-            ? raw.nutritionOverride.kcalDelta
-            : undefined,
-        coachTip:
-          typeof raw.nutritionOverride.coachTip === "string"
-            ? raw.nutritionOverride.coachTip
-            : undefined,
-        updatedAt:
-          typeof raw.nutritionOverride.updatedAt === "string"
-            ? raw.nutritionOverride.updatedAt
-            : undefined,
-      }
-    : undefined
-
   return {
     day: parseDay(raw.day),
     level: parseLevel(raw.level),
@@ -521,12 +624,12 @@ export function sanitizeProfileState(
     myWeights: sanitizeStringRecord(raw.myWeights),
     overrides: sanitizeOverrides(raw.overrides),
     customExercises: sanitizeCustomExercises(raw.customExercises),
-    activeDraft: sanitizeActiveDraft(raw.activeDraft),
+    activeDrafts: sanitizeActiveDrafts(raw.activeDrafts, raw.activeDraft),
     workoutLogs: sanitizeWorkoutLogs(raw.workoutLogs, profileId),
     measurements,
     measurementsHistory: finalHistory,
     activities: sanitizeActivities(raw.activities, profileId),
-    nutritionOverride,
+    nutritionOverride: sanitizeNutritionOverride(raw.nutritionOverride),
     weeklyFocus: Array.isArray(raw.weeklyFocus)
       ? raw.weeklyFocus.filter((item): item is string => typeof item === "string")
       : [],
@@ -613,6 +716,20 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB unavailable"))
       return
     }
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error("IndexedDB open timed out"))
+    }, 1500)
+
+    const finish = (cb: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      cb()
+    }
+
     const req = indexedDB.open(DB_NAME, DB_VERSION)
     req.onupgradeneeded = () => {
       const db = req.result
@@ -620,8 +737,17 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME)
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB"))
+    req.onsuccess = () => {
+      if (settled) {
+        req.result.close()
+        return
+      }
+      finish(() => resolve(req.result))
+    }
+    req.onerror = () =>
+      finish(() => reject(req.error ?? new Error("Failed to open IndexedDB")))
+    req.onblocked = () =>
+      finish(() => reject(new Error("IndexedDB open blocked")))
   })
 }
 
@@ -646,9 +772,10 @@ async function writeIdbRoot(state: AppState): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite")
       const store = tx.objectStore(STORE_NAME)
-      const req = store.put(state, ROOT_KEY)
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error ?? new Error("Failed to write IndexedDB"))
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to write IndexedDB"))
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write aborted"))
+      store.put(state, ROOT_KEY)
     })
   } finally {
     db.close()
@@ -680,11 +807,10 @@ export function getHashProfile(): ProfileId | null {
 }
 
 export async function loadAppState(): Promise<AppState> {
-  const hashProfile = getHashProfile()
-
   try {
     const idbData = await readIdbRoot()
     if (idbData !== null) {
+      const hashProfile = getHashProfile()
       const state = sanitizeAppState(idbData, hashProfile)
       memoryFallback = state
       return state
@@ -692,6 +818,8 @@ export async function loadAppState(): Promise<AppState> {
   } catch {
     // fall through to localStorage / memory
   }
+
+  const hashProfile = getHashProfile()
 
   const fallbackRaw = safeLocalGet(FALLBACK_STORAGE_KEY)
   if (fallbackRaw) {
@@ -729,12 +857,29 @@ export async function loadAppState(): Promise<AppState> {
   return fresh
 }
 
-export async function saveAppState(state: AppState): Promise<void> {
+export function saveAppState(state: AppState): Promise<void> {
   memoryFallback = state
-  try {
-    await writeIdbRoot(state)
-  } catch {
-    // fallback handled below
-  }
   safeLocalSet(FALLBACK_STORAGE_KEY, JSON.stringify(state))
+  pendingSaveState = state
+
+  if (!saveDrainPromise) {
+    saveDrainPromise = (async () => {
+      while (pendingSaveState !== null) {
+        const nextToWrite = pendingSaveState
+        pendingSaveState = null
+        try {
+          await writeIdbRoot(nextToWrite)
+        } catch {
+          // localStorage and memoryFallback already updated
+        }
+      }
+    })().finally(() => {
+      saveDrainPromise = null
+      if (pendingSaveState !== null) {
+        void saveAppState(pendingSaveState)
+      }
+    })
+  }
+
+  return saveDrainPromise
 }

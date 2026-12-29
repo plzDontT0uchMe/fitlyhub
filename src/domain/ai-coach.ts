@@ -1,11 +1,14 @@
 import { getResolvedExercise, getSlotOptions } from "../data/profiles"
 import type {
+  ActiveWorkoutDraft,
   AiCoachPatchV1,
   AiCoachSlotChange,
   AppliedPatchRecord,
   DayKey,
+  PatchSnapshot,
   ProfileConfig,
   ProfileState,
+  TouchedSlotSnapshot,
 } from "../types/models"
 import { calculateNutrition } from "./body-metrics"
 import { computeEpley1RM, evaluateProgression, formatRest, getPreviousExerciseLog } from "./progression"
@@ -62,7 +65,11 @@ export function buildAiCoachReport(input: BuildReportInput): string {
 
   const workouts = [...ps.workoutLogs]
     .filter((w) => !cutoff || w.date >= cutoff)
-    .sort((a, b) => a.date.localeCompare(b.date))
+    .sort((a, b) =>
+      a.date !== b.date
+        ? a.date.localeCompare(b.date)
+        : a.finishedAt.localeCompare(b.finishedAt),
+    )
 
   const activities = [...ps.activities]
     .filter((a) => !cutoff || a.date >= cutoff)
@@ -151,7 +158,7 @@ export function buildAiCoachReport(input: BuildReportInput): string {
       const savedW = ps.myWeights[ex.id]
       const poolIds = getSlotOptions(cfg, ps, slot).map((o) => o.id).join(", ")
       lines.push(
-        `- slot \`${slot}\` | active \`${ex.id}\` (${ex.name}): ${ex.sets}×${ex.reps}, отдых ${formatRest(ex.rest)}, RIR ${ex.rir}${savedW ? `, мой вес ${savedW} ${ex.unit ?? "кг"}` : ""}${ex.coachNote ? `, заметка: "${ex.coachNote}"` : ""} | доступные ID: [${poolIds}]`,
+        `- slot \`${slot}\` | active \`${ex.id}\` (${ex.name}, единица: ${ex.unit ?? "кг"}): ${ex.sets}×${ex.reps}, отдых ${formatRest(ex.rest)}, RIR ${ex.rir}${savedW ? `, мой вес ${savedW} ${ex.unit ?? "кг"}` : ""}${ex.coachNote ? `, заметка: "${ex.coachNote}"` : ""} | доступные ID: [${poolIds}]`,
       )
     }
   }
@@ -178,7 +185,7 @@ export function buildAiCoachReport(input: BuildReportInput): string {
         const done = sets.filter((s) => s.completed && !s.isWarmup)
         if (done.length === 0) return "—"
         return done
-          .map((s) => `${s.weightKg ?? 0}×${s.reps ?? 0}`)
+          .map((s) => `${s.weightKg === null ? "BW" : s.weightKg}×${s.reps ?? 0}`)
           .join(", ")
       }
 
@@ -194,9 +201,10 @@ export function buildAiCoachReport(input: BuildReportInput): string {
       }, 0)
       const prevAny = getPreviousExerciseLog(ps.workoutLogs, ex.id)
       const tip = evaluateProgression(ex, prevAny ? prevAny.exercise : null, ex.sets)
+      const safeName = ex.name.replace(/\|/g, "\\|")
 
       lines.push(
-        `| ${ex.name} (\`${ex.id}\`) | ${firstStr} | ${lastStr} | ${best1RM > 0 ? `${best1RM} кг` : "—"} | ${tip.badge} |`,
+        `| ${safeName} (\`${ex.id}\`) | ${firstStr} | ${lastStr} | ${best1RM > 0 ? `${best1RM} ${ex.unit ?? "кг"}` : "—"} | ${tip.badge} |`,
       )
     }
   }
@@ -252,7 +260,10 @@ export function buildAiCoachReport(input: BuildReportInput): string {
     "Проанализируй динамику замеров, регулярность, рабочие веса и RIR. Дай краткий, практичный разбор на русском (что идёт отлично, где плато или перегруз, конкретные корректировки на ближайшие 2–4 недели).",
   )
   lines.push(
-    "В КОНЦЕ ответа обязательно добавь ровно один валидный JSON-блок в формате ` ```json ... ``` ` строго по схеме `AiCoachPatchV1` ниже, чтобы приложение смогло автоматически применить изменения к плану (оставляй только те слоты, которые действительно нужно изменить; используй строго существующие `slot` и `selectExerciseId` из раздела 3):",
+    "В КОНЦЕ ответа обязательно добавь ровно один валидный JSON-блок в формате ` ```json ... ``` ` строго по схеме `AiCoachPatchV1` ниже, чтобы приложение смогло автоматически применить изменения к плану (оставляй только те слоты, которые действительно нужно изменить; используй строго существующие `slot` и `selectExerciseId` из раздела 3).",
+  )
+  lines.push(
+    "Важно: для упражнений с единицей `кг ×2` (гантели) поле `recommendedWeightKg` означает **вес ОДНОЙ гантели**.",
   )
   lines.push("")
   lines.push("```json")
@@ -300,31 +311,33 @@ function extractCandidateJsonStrings(rawText: string): string[] {
   const trimmed = rawText.trim()
   if (!trimmed) return []
 
-  const candidates: string[] = []
-  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi
+  const fenced: string[] = []
+  const fencedRegex = /```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g
   let match = fencedRegex.exec(trimmed)
   while (match !== null) {
     if (match[1] && match[1].trim().length > 0) {
-      candidates.push(match[1].trim())
+      fenced.push(match[1].trim())
     }
     match = fencedRegex.exec(trimmed)
   }
 
-  if (candidates.length > 0) {
-    return candidates.reverse()
-  }
+  const candidates = fenced.reverse()
 
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    return [trimmed]
+    candidates.push(trimmed)
+  } else {
+    const firstBrace = trimmed.indexOf("{")
+    const lastBrace = trimmed.lastIndexOf("}")
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      candidates.push(trimmed.slice(firstBrace, lastBrace + 1))
+    }
   }
 
-  const firstBrace = trimmed.indexOf("{")
-  const lastBrace = trimmed.lastIndexOf("}")
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return [trimmed.slice(firstBrace, lastBrace + 1)]
+  if (candidates.length === 0) {
+    candidates.push(trimmed)
   }
 
-  return [trimmed]
+  return candidates
 }
 
 export function parseAndValidateAiPatch(
@@ -337,19 +350,20 @@ export function parseAndValidateAiPatch(
     return { ok: false, errors: ["Вставьте ответ ИИ или JSON-блок для проверки."] }
   }
 
-  let parsed: unknown = null
-  let jsonFound = false
+  let parsed: Record<string, unknown> | null = null
   for (const candidate of candidates) {
     try {
-      parsed = JSON.parse(candidate)
-      jsonFound = true
-      break
+      const attempt: unknown = JSON.parse(candidate)
+      if (isRecord(attempt)) {
+        parsed = attempt
+        break
+      }
     } catch {
       // try next candidate
     }
   }
 
-  if (!jsonFound || !isRecord(parsed)) {
+  if (!parsed) {
     return {
       ok: false,
       errors: [
@@ -374,13 +388,15 @@ export function parseAndValidateAiPatch(
     errors.push("Поле summary должно быть непустой строкой.")
   }
 
+  const rawSlotChanges = parsed.slotChanges ?? parsed.programChanges
   const validatedSlotChanges: AiCoachSlotChange[] = []
-  if (parsed.slotChanges !== undefined) {
-    if (!Array.isArray(parsed.slotChanges)) {
+  const seenSlots = new Set<string>()
+  if (rawSlotChanges !== undefined) {
+    if (!Array.isArray(rawSlotChanges)) {
       errors.push("Поле slotChanges должно быть массивом.")
     } else {
-      for (let i = 0; i < parsed.slotChanges.length; i++) {
-        const item: unknown = parsed.slotChanges[i]
+      for (let i = 0; i < rawSlotChanges.length; i++) {
+        const item: unknown = rawSlotChanges[i]
         if (!isRecord(item)) {
           errors.push(`slotChanges[${i}] должен быть объектом.`)
           continue
@@ -390,6 +406,11 @@ export function parseAndValidateAiPatch(
           errors.push(`Неизвестный слот "${String(slot ?? "")}" в slotChanges[${i}].`)
           continue
         }
+        if (seenSlots.has(slot)) {
+          errors.push(`Дублируется слот "${slot}".`)
+          continue
+        }
+        seenSlots.add(slot)
 
         const slotChange: AiCoachSlotChange = { slot }
         const validOptions = getSlotOptions(profileCfg, profileState, slot)
@@ -428,16 +449,17 @@ export function parseAndValidateAiPatch(
           }
         }
 
-        if (item.restSec !== undefined) {
+        const rawRest = item.restSec !== undefined ? item.restSec : item.rest
+        if (rawRest !== undefined) {
           if (
-            typeof item.restSec !== "number" ||
-            !Number.isFinite(item.restSec) ||
-            item.restSec < 30 ||
-            item.restSec > 300
+            typeof rawRest !== "number" ||
+            !Number.isFinite(rawRest) ||
+            rawRest < 30 ||
+            rawRest > 300
           ) {
             errors.push(`Слот "${slot}": restSec должно быть числом от 30 до 300 сек.`)
           } else {
-            slotChange.restSec = Math.round(item.restSec)
+            slotChange.restSec = Math.round(rawRest)
           }
         }
 
@@ -475,29 +497,30 @@ export function parseAndValidateAiPatch(
     }
   }
 
+  const rawNutrition = parsed.nutrition ?? parsed.nutritionOverride
   let validatedNutrition: AiCoachPatchV1["nutrition"]
-  if (parsed.nutrition !== undefined) {
-    if (!isRecord(parsed.nutrition)) {
+  if (rawNutrition !== undefined) {
+    if (!isRecord(rawNutrition)) {
       errors.push("Поле nutrition должно быть объектом.")
     } else {
       validatedNutrition = {}
-      if (parsed.nutrition.kcalDelta !== undefined) {
+      if (rawNutrition.kcalDelta !== undefined) {
         if (
-          typeof parsed.nutrition.kcalDelta !== "number" ||
-          !Number.isFinite(parsed.nutrition.kcalDelta) ||
-          parsed.nutrition.kcalDelta < -600 ||
-          parsed.nutrition.kcalDelta > 600
+          typeof rawNutrition.kcalDelta !== "number" ||
+          !Number.isFinite(rawNutrition.kcalDelta) ||
+          rawNutrition.kcalDelta < -600 ||
+          rawNutrition.kcalDelta > 600
         ) {
           errors.push("nutrition.kcalDelta должно быть числом от -600 до +600 ккал.")
         } else {
-          validatedNutrition.kcalDelta = Math.round(parsed.nutrition.kcalDelta)
+          validatedNutrition.kcalDelta = Math.round(rawNutrition.kcalDelta)
         }
       }
-      if (parsed.nutrition.coachTip !== undefined) {
-        if (typeof parsed.nutrition.coachTip !== "string" || parsed.nutrition.coachTip.length > 400) {
+      if (rawNutrition.coachTip !== undefined) {
+        if (typeof rawNutrition.coachTip !== "string" || rawNutrition.coachTip.length > 400) {
           errors.push("nutrition.coachTip должно быть строкой до 400 символов.")
         } else {
-          validatedNutrition.coachTip = parsed.nutrition.coachTip.trim()
+          validatedNutrition.coachTip = rawNutrition.coachTip.trim()
         }
       }
     }
@@ -611,47 +634,93 @@ function computePatchDiffs(
   return diffs
 }
 
+function hasOverrideChange(ch: AiCoachSlotChange): boolean {
+  return (
+    ch.sets !== undefined ||
+    ch.reps !== undefined ||
+    ch.restSec !== undefined ||
+    ch.rir !== undefined ||
+    ch.coachNote !== undefined
+  )
+}
+
+function makeDraftSetId(slot: string, index: number): string {
+  return `s_${slot}_${index}_${Math.random().toString(36).slice(2, 6)}`
+}
+
 export function applyAiPatch(
   profileState: ProfileState,
   patch: AiCoachPatchV1,
+  profileCfg?: ProfileConfig,
 ): { nextState: ProfileState; record: AppliedPatchRecord } {
-  const previousSnapshot = {
-    selections: { ...profileState.selections },
-    overrides: structuredClone(profileState.overrides),
-    myWeights: { ...profileState.myWeights },
-    nutritionOverride: profileState.nutritionOverride
-      ? { ...profileState.nutritionOverride }
-      : undefined,
-    weeklyFocus: [...profileState.weeklyFocus],
-  }
-
   const nextSelections = { ...profileState.selections }
   const nextOverrides = structuredClone(profileState.overrides)
   const nextMyWeights = { ...profileState.myWeights }
+  const touchedSlots: TouchedSlotSnapshot[] = []
+  const resolvedTargets: Array<{ change: AiCoachSlotChange; targetId: string }> = []
 
   for (const ch of patch.slotChanges ?? []) {
-    const targetId = ch.selectExerciseId ?? nextSelections[ch.slot]
-    if (ch.selectExerciseId) {
-      nextSelections[ch.slot] = ch.selectExerciseId
-    }
+    const prevSelection = profileState.selections[ch.slot]
+    const slotOptions = profileCfg ? getSlotOptions(profileCfg, profileState, ch.slot) : []
+    const currentSelectionValid =
+      profileCfg && prevSelection
+        ? slotOptions.some((o) => o.id === prevSelection)
+        : Boolean(prevSelection)
+    const fallbackId = slotOptions[0]?.id
+    const targetId =
+      ch.selectExerciseId ??
+      (currentSelectionValid ? prevSelection : undefined) ??
+      fallbackId
+
     if (!targetId) continue
 
-    const curOverride = nextOverrides[targetId] ?? {}
-    const updatedOverride = {
-      ...curOverride,
-      ...(ch.sets !== undefined ? { sets: ch.sets } : {}),
-      ...(ch.reps !== undefined ? { reps: ch.reps } : {}),
-      ...(ch.restSec !== undefined ? { rest: ch.restSec } : {}),
-      ...(ch.rir !== undefined ? { rir: ch.rir } : {}),
-      ...(ch.coachNote !== undefined ? { coachNote: ch.coachNote } : {}),
+    const prevOverrideExisted = Object.prototype.hasOwnProperty.call(
+      profileState.overrides,
+      targetId,
+    )
+    const prevMyWeightExisted = Object.prototype.hasOwnProperty.call(
+      profileState.myWeights,
+      targetId,
+    )
+
+    touchedSlots.push({
+      slot: ch.slot,
+      prevSelection,
+      prevTargetId: targetId,
+      prevOverrideExisted,
+      prevOverride: prevOverrideExisted
+        ? structuredClone(profileState.overrides[targetId])
+        : undefined,
+      prevMyWeightExisted,
+      prevMyWeight: prevMyWeightExisted ? profileState.myWeights[targetId] : undefined,
+    })
+
+    if (ch.selectExerciseId) {
+      nextSelections[ch.slot] = ch.selectExerciseId
+    } else if (!currentSelectionValid && fallbackId) {
+      nextSelections[ch.slot] = fallbackId
     }
-    if (Object.keys(updatedOverride).length > 0) {
-      nextOverrides[targetId] = updatedOverride
+
+    if (hasOverrideChange(ch)) {
+      const curOverride = nextOverrides[targetId] ?? {}
+      const updatedOverride = {
+        ...curOverride,
+        ...(ch.sets !== undefined ? { sets: ch.sets } : {}),
+        ...(ch.reps !== undefined ? { reps: ch.reps } : {}),
+        ...(ch.restSec !== undefined ? { rest: ch.restSec } : {}),
+        ...(ch.rir !== undefined ? { rir: ch.rir } : {}),
+        ...(ch.coachNote !== undefined ? { coachNote: ch.coachNote } : {}),
+      }
+      if (Object.keys(updatedOverride).length > 0) {
+        nextOverrides[targetId] = updatedOverride
+      }
     }
 
     if (ch.recommendedWeightKg !== undefined) {
       nextMyWeights[targetId] = String(ch.recommendedWeightKg)
     }
+
+    resolvedTargets.push({ change: ch, targetId })
   }
 
   const nowIso = new Date().toISOString()
@@ -674,6 +743,100 @@ export function applyAiPatch(
       ? [...patch.weeklyFocus]
       : [...profileState.weeklyFocus]
 
+  const interimState: ProfileState = {
+    ...profileState,
+    selections: nextSelections,
+    overrides: nextOverrides,
+    myWeights: nextMyWeights,
+  }
+
+  const nextActiveDrafts: Partial<Record<DayKey, ActiveWorkoutDraft>> = {}
+  for (const dayKey of ["A", "B", "C"] as DayKey[]) {
+    const existingDraft = profileState.activeDrafts[dayKey]
+    if (!existingDraft) continue
+    nextActiveDrafts[dayKey] = structuredClone(existingDraft)
+  }
+
+  for (const { change, targetId } of resolvedTargets) {
+    const resolvedEx =
+      profileCfg && profileCfg.pools[change.slot]
+        ? getResolvedExercise(profileCfg, interimState, change.slot)
+        : null
+
+    for (const dayKey of ["A", "B", "C"] as DayKey[]) {
+      const draft = nextActiveDrafts[dayKey]
+      if (!draft) continue
+      const exIdx = draft.exercises.findIndex((e) => e.slot === change.slot)
+      if (exIdx === -1) continue
+      const draftEx = draft.exercises[exIdx]
+
+      if (change.selectExerciseId && draftEx.exerciseId !== targetId) {
+        const targetSetCount = Math.max(
+          1,
+          change.sets ?? resolvedEx?.sets ?? draftEx.sets.length,
+        )
+        const rawWeight =
+          change.recommendedWeightKg ??
+          (nextMyWeights[targetId] ? Number(nextMyWeights[targetId]) : null)
+        const validWeight =
+          rawWeight !== null && Number.isFinite(rawWeight) ? rawWeight : null
+
+        draft.exercises[exIdx] = {
+          slot: change.slot,
+          exerciseId: targetId,
+          exerciseName: resolvedEx?.name ?? targetId,
+          unit: resolvedEx?.unit,
+          sets: Array.from({ length: targetSetCount }, (_, i) => ({
+            id: makeDraftSetId(change.slot, i),
+            weightKg: validWeight,
+            reps: null,
+            rir: null,
+            completed: false,
+          })),
+        }
+        continue
+      }
+
+      let sets = [...draftEx.sets]
+      const targetSets = change.sets ?? resolvedEx?.sets
+      if (targetSets !== undefined) {
+        while (sets.length < targetSets) {
+          const last = sets[sets.length - 1]
+          sets.push({
+            id: makeDraftSetId(change.slot, sets.length),
+            weightKg: change.recommendedWeightKg ?? (last ? last.weightKg : null),
+            reps: last ? last.reps : null,
+            rir: null,
+            completed: false,
+          })
+        }
+        while (sets.length > targetSets && !sets[sets.length - 1].completed) {
+          sets.pop()
+        }
+      }
+
+      if (change.recommendedWeightKg !== undefined) {
+        const nextW = change.recommendedWeightKg
+        sets = sets.map((s) => (s.completed ? s : { ...s, weightKg: nextW }))
+      }
+
+      draft.exercises[exIdx] = {
+        ...draftEx,
+        exerciseName: resolvedEx?.name ?? draftEx.exerciseName,
+        unit: resolvedEx?.unit ?? draftEx.unit,
+        sets,
+      }
+    }
+  }
+
+  const previousSnapshot: PatchSnapshot = {
+    touchedSlots,
+    prevNutritionOverride: profileState.nutritionOverride
+      ? { ...profileState.nutritionOverride }
+      : undefined,
+    prevWeeklyFocus: [...profileState.weeklyFocus],
+  }
+
   const record: AppliedPatchRecord = {
     id: `patch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     appliedAt: nowIso,
@@ -686,6 +849,7 @@ export function applyAiPatch(
     selections: nextSelections,
     overrides: nextOverrides,
     myWeights: nextMyWeights,
+    activeDrafts: nextActiveDrafts,
     nutritionOverride: nextNutritionOverride,
     weeklyFocus: nextWeeklyFocus,
     appliedPatches: [record, ...profileState.appliedPatches].slice(0, 20),
@@ -694,22 +858,117 @@ export function applyAiPatch(
   return { nextState, record }
 }
 
+function resolveRestorableSelection(
+  slot: string,
+  prevSelection: string | undefined,
+  profileState: ProfileState,
+  profileCfg?: ProfileConfig,
+): string | undefined {
+  if (!profileCfg || !profileCfg.pools[slot]) return prevSelection
+  const validOptions = getSlotOptions(profileCfg, profileState, slot)
+  if (prevSelection && validOptions.some((o) => o.id === prevSelection)) {
+    return prevSelection
+  }
+  return validOptions[0]?.id
+}
+
 export function undoAiPatch(
   profileState: ProfileState,
   recordId: string,
+  profileCfg?: ProfileConfig,
 ): ProfileState {
-  const target = profileState.appliedPatches.find((rec) => rec.id === recordId)
-  if (!target) return profileState
+  const latest = profileState.appliedPatches[0]
+  if (!latest || latest.id !== recordId) return profileState
+
+  const snap = latest.previousSnapshot
+  const nextSelections = { ...profileState.selections }
+  const nextOverrides = structuredClone(profileState.overrides)
+  const nextMyWeights = { ...profileState.myWeights }
+
+  if (snap.touchedSlots) {
+    for (const ts of snap.touchedSlots) {
+      const matchingChange = latest.patch.slotChanges?.find((c) => c.slot === ts.slot)
+      const restoredSel = resolveRestorableSelection(
+        ts.slot,
+        ts.prevSelection,
+        profileState,
+        profileCfg,
+      )
+      if (restoredSel !== undefined) {
+        nextSelections[ts.slot] = restoredSel
+      }
+
+      if (!matchingChange || hasOverrideChange(matchingChange)) {
+        if (ts.prevOverrideExisted && ts.prevOverride) {
+          nextOverrides[ts.prevTargetId] = structuredClone(ts.prevOverride)
+        } else {
+          delete nextOverrides[ts.prevTargetId]
+        }
+      }
+
+      if (!matchingChange || matchingChange.recommendedWeightKg !== undefined) {
+        if (ts.prevMyWeightExisted && ts.prevMyWeight !== undefined) {
+          nextMyWeights[ts.prevTargetId] = ts.prevMyWeight
+        } else {
+          delete nextMyWeights[ts.prevTargetId]
+        }
+      }
+    }
+  } else {
+    // Legacy snapshot fallback: revert only slots touched by this patch
+    for (const ch of latest.patch.slotChanges ?? []) {
+      const legacyPrevSel = snap.selections?.[ch.slot]
+      const restoredSel = resolveRestorableSelection(
+        ch.slot,
+        legacyPrevSel,
+        profileState,
+        profileCfg,
+      )
+      if (restoredSel !== undefined) {
+        nextSelections[ch.slot] = restoredSel
+      }
+      const targetId = ch.selectExerciseId ?? legacyPrevSel
+      if (!targetId) continue
+
+      if (hasOverrideChange(ch)) {
+        if (snap.overrides && Object.prototype.hasOwnProperty.call(snap.overrides, targetId)) {
+          nextOverrides[targetId] = structuredClone(snap.overrides[targetId])
+        } else {
+          delete nextOverrides[targetId]
+        }
+      }
+
+      if (ch.recommendedWeightKg !== undefined) {
+        if (snap.myWeights && Object.prototype.hasOwnProperty.call(snap.myWeights, targetId)) {
+          nextMyWeights[targetId] = snap.myWeights[targetId]
+        } else {
+          delete nextMyWeights[targetId]
+        }
+      }
+    }
+  }
+
+  const prevNut = snap.prevNutritionOverride ?? snap.nutritionOverride
+  const nextNutritionOverride =
+    latest.patch.nutrition !== undefined
+      ? prevNut
+        ? { ...prevNut }
+        : undefined
+      : profileState.nutritionOverride
+
+  const prevFocus = snap.prevWeeklyFocus ?? snap.weeklyFocus ?? []
+  const nextWeeklyFocus =
+    latest.patch.weeklyFocus && latest.patch.weeklyFocus.length > 0
+      ? [...prevFocus]
+      : [...profileState.weeklyFocus]
 
   return {
     ...profileState,
-    selections: { ...target.previousSnapshot.selections },
-    overrides: structuredClone(target.previousSnapshot.overrides),
-    myWeights: { ...target.previousSnapshot.myWeights },
-    nutritionOverride: target.previousSnapshot.nutritionOverride
-      ? { ...target.previousSnapshot.nutritionOverride }
-      : undefined,
-    weeklyFocus: [...target.previousSnapshot.weeklyFocus],
-    appliedPatches: profileState.appliedPatches.filter((rec) => rec.id !== recordId),
+    selections: nextSelections,
+    overrides: nextOverrides,
+    myWeights: nextMyWeights,
+    nutritionOverride: nextNutritionOverride,
+    weeklyFocus: nextWeeklyFocus,
+    appliedPatches: profileState.appliedPatches.slice(1),
   }
 }

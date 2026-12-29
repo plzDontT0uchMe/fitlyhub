@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 
+declare global {
+  interface Window {
+    webkitAudioContext?: typeof AudioContext
+  }
+}
+
 export interface RestTimerState {
   endTime: number
   totalSec: number
@@ -12,13 +18,36 @@ interface RestTimerBarProps {
   onStop: () => void
 }
 
+let sharedAudioCtx: AudioContext | null = null
+
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null
+  const AudioCtx = window.AudioContext ?? window.webkitAudioContext
+  if (!AudioCtx) return null
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    sharedAudioCtx = new AudioCtx()
+  }
+  return sharedAudioCtx
+}
+
+export function unlockTimerAudio(): void {
+  try {
+    const ctx = getSharedAudioContext()
+    if (ctx && ctx.state === "suspended") {
+      void ctx.resume()
+    }
+  } catch {
+    // Web Audio may be blocked without user gesture
+  }
+}
+
 function playFinishBeep(): void {
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
+    const ctx = getSharedAudioContext()
+    if (!ctx) return
+    if (ctx.state === "suspended") {
+      void ctx.resume()
+    }
     for (const offset of [0, 0.22]) {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
@@ -56,12 +85,15 @@ export function RestTimerBar(props: RestTimerBarProps) {
 
     const activeTimer = props.timer
     const sync = () => {
-      const left = Math.ceil((activeTimer.endTime - Date.now()) / 1000)
+      const now = Date.now()
+      const left = Math.ceil((activeTimer.endTime - now) / 1000)
       const clamped = Math.max(0, left)
       setRemainingSec(clamped)
       if (clamped === 0 && beepedEndRef.current !== activeTimer.endTime) {
         beepedEndRef.current = activeTimer.endTime
-        playFinishBeep()
+        if (now - activeTimer.endTime < 3000) {
+          playFinishBeep()
+        }
       }
     }
 

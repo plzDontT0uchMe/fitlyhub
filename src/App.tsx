@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { RestTimerBar, type RestTimerState } from "./components/RestTimerBar"
+import {
+  RestTimerBar,
+  unlockTimerAudio,
+  type RestTimerState,
+} from "./components/RestTimerBar"
 import { PROFILES } from "./data/profiles"
 import {
   createDefaultAppState,
@@ -7,6 +11,7 @@ import {
   loadAppState,
   saveAppState,
 } from "./db/storage"
+import { ageSuffix } from "./domain/body-metrics"
 import { AiCoachPage } from "./pages/AiCoachPage"
 import { CalendarPage } from "./pages/CalendarPage"
 import { GuidePage } from "./pages/GuidePage"
@@ -25,20 +30,13 @@ import type {
   TabId,
 } from "./types/models"
 
-function ageSuffix(age: number): string {
-  const mod10 = age % 10
-  const mod100 = age % 100
-  if (mod10 === 1 && mod100 !== 11) return "год"
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "года"
-  return "лет"
-}
-
 export function App() {
   const [appState, setAppState] = useState<AppState>(() =>
     createDefaultAppState(getHashProfile() ?? "dima"),
   )
   const [hydrated, setHydrated] = useState(false)
   const [activeTab, setActiveTab] = useState<TabId>("workouts")
+  const [targetWorkoutDate, setTargetWorkoutDate] = useState<string | null>(null)
   const [restTimer, setRestTimer] = useState<RestTimerState | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [isOnline, setIsOnline] = useState(() =>
@@ -82,13 +80,22 @@ export function App() {
     void saveAppState(appState)
   }, [appState, hydrated])
 
-  // Apply theme, profile attribute, and theme-color meta tag
+  // Apply theme, profile attribute, and meta tags
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", appState.theme)
     document.documentElement.setAttribute("data-profile", appState.activeProfile)
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta) {
       meta.setAttribute("content", appState.theme === "dark" ? "#0d1017" : "#f4f6fb")
+    }
+    const statusBarMeta = document.querySelector(
+      'meta[name="apple-mobile-web-app-status-bar-style"]',
+    )
+    if (statusBarMeta) {
+      statusBarMeta.setAttribute(
+        "content",
+        appState.theme === "dark" ? "black-translucent" : "default",
+      )
     }
   }, [appState.theme, appState.activeProfile])
 
@@ -128,6 +135,7 @@ export function App() {
   const handleSwitchProfile = (nextId: ProfileId) => {
     if (nextId === profileId) return
     setRestTimer(null)
+    setTargetWorkoutDate(null)
     setAppState((prev) => ({
       ...prev,
       activeProfile: nextId,
@@ -164,6 +172,7 @@ export function App() {
   )
 
   const handleStartTimer = useCallback((seconds: number, label: string) => {
+    unlockTimerAudio()
     setRestTimer({
       endTime: Date.now() + seconds * 1000,
       totalSec: seconds,
@@ -176,6 +185,12 @@ export function App() {
       if (!prev) return null
       const now = Date.now()
       const currentLeft = Math.max(0, Math.ceil((prev.endTime - now) / 1000))
+      if (deltaSec < 0 && currentLeft + deltaSec <= 0) {
+        return {
+          ...prev,
+          endTime: now,
+        }
+      }
       const nextLeft = Math.max(5, currentLeft + deltaSec)
       return {
         ...prev,
@@ -199,12 +214,35 @@ export function App() {
   }
 
   const handleImportState = (nextState: AppState) => {
+    setTargetWorkoutDate(null)
     setAppState(nextState)
+    try {
+      window.history.replaceState(null, "", `#${nextState.activeProfile}`)
+    } catch {
+      // Ignore restricted history API
+    }
   }
 
   const handleSelectTab = (tab: TabId) => {
     setActiveTab(tab)
-    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior })
+    window.scrollTo(0, 0)
+  }
+
+  const handleLogWorkoutForDate = (date: string) => {
+    setTargetWorkoutDate(date)
+    setActiveTab("workouts")
+    window.scrollTo(0, 0)
+  }
+
+  if (!hydrated) {
+    return (
+      <div className="app">
+        <div className="loading-splash" role="status" aria-live="polite">
+          <div className="loading-spinner" aria-hidden="true" />
+          <span>Загрузка...</span>
+        </div>
+      </div>
+    )
   }
 
   const m = profileState.measurements
@@ -275,6 +313,8 @@ export function App() {
           <WorkoutPage
             profileCfg={profileCfg}
             profileState={profileState}
+            targetWorkoutDate={targetWorkoutDate}
+            onClearTargetWorkoutDate={() => setTargetWorkoutDate(null)}
             onUpdateProfile={handleUpdateActiveProfile}
             onStartTimer={handleStartTimer}
             onToast={showToast}
@@ -285,6 +325,7 @@ export function App() {
           <CalendarPage
             profileCfg={profileCfg}
             profileState={profileState}
+            onLogWorkoutForDate={handleLogWorkoutForDate}
             onUpdateProfile={handleUpdateActiveProfile}
             onToast={showToast}
           />
@@ -342,6 +383,7 @@ export function App() {
             key={tab}
             type="button"
             className={`nav-item ${activeTab === tab ? "active" : ""}`}
+            aria-current={activeTab === tab ? "page" : undefined}
             onClick={() => handleSelectTab(tab)}
           >
             <span className="nav-ico" aria-hidden="true">

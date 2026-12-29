@@ -57,8 +57,15 @@ export function AiCoachPage(props: AiCoachPageProps) {
     const ws = ps.workoutLogs.filter((w) => !cutoff || w.date >= cutoff)
     const tonnage = Math.round(ws.reduce((s, w) => s + w.totalTonnageKg, 0))
     const acts = ps.activities.filter((a) => !cutoff || a.date >= cutoff).length
-    const baseWeight = ps.measurementsHistory[0]?.values.weight ?? ps.measurements.weight
-    const weightDelta = Number((ps.measurements.weight - baseWeight).toFixed(1))
+    const history = [...ps.measurementsHistory].sort((a, b) => a.date.localeCompare(b.date))
+    const baseline = history.find((e) => e.isBaseline) ?? history[0]
+    const periodStartEntry = cutoff
+      ? history.find((e) => e.date >= cutoff) ?? baseline
+      : baseline
+    const latestEntry = history[history.length - 1]
+    const startWeight = periodStartEntry?.values.weight ?? ps.measurements.weight
+    const endWeight = latestEntry?.values.weight ?? ps.measurements.weight
+    const weightDelta = Number((endWeight - startWeight).toFixed(1))
     return {
       workouts: ws.length,
       tonnage,
@@ -116,14 +123,14 @@ export function AiCoachPage(props: AiCoachPageProps) {
   const handleApplyPatch = () => {
     if (!parseResult || !parseResult.ok) return
     const patch = parseResult.patch
-    props.onUpdateProfile((prev) => applyAiPatch(prev, patch).nextState)
+    props.onUpdateProfile((prev) => applyAiPatch(prev, patch, cfg).nextState)
     setRawReply("")
     setParseResult(null)
     props.onToast("План и рекомендации ИИ применены!")
   }
 
   const handleUndoPatch = (recordId: string) => {
-    props.onUpdateProfile((prev) => undoAiPatch(prev, recordId))
+    props.onUpdateProfile((prev) => undoAiPatch(prev, recordId, cfg))
     props.onToast("Патч отменён, план восстановлен")
   }
 
@@ -333,7 +340,7 @@ export function AiCoachPage(props: AiCoachPageProps) {
         <div className="card">
           <div className="card-title">История применённых патчей (Undo)</div>
           <div className="act-list">
-            {ps.appliedPatches.map((rec) => (
+            {ps.appliedPatches.map((rec, idx) => (
               <div key={rec.id} className="act-item">
                 <div>
                   <strong>{rec.patch.summary}</strong>
@@ -342,13 +349,15 @@ export function AiCoachPage(props: AiCoachPageProps) {
                     {rec.patch.slotChanges?.length ?? 0}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn-secondary btn-compact"
-                  onClick={() => handleUndoPatch(rec.id)}
-                >
-                  ↩ Отменить
-                </button>
+                {idx === 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-compact"
+                    onClick={() => handleUndoPatch(rec.id)}
+                  >
+                    ↩ Отменить
+                  </button>
+                )}
               </div>
             ))}
           </div>

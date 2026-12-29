@@ -48,6 +48,15 @@ export interface NutritionResult {
   coachTip?: string
 }
 
+export function ageSuffix(age: number): string {
+  const absAge = Math.abs(Math.trunc(age))
+  const mod10 = absAge % 10
+  const mod100 = absAge % 100
+  if (mod10 === 1 && mod100 !== 11) return "год"
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "года"
+  return "лет"
+}
+
 export function calculateDimaMetrics(
   m: MeasurementValues,
   mode: MeasureMode,
@@ -235,7 +244,7 @@ export function calculateNutrition(
     const proteinG = Math.round(m.weight * 2)
     const fatG = Math.round(m.weight * 1)
     const carbsG = Math.max(100, Math.round((targetKcal - proteinG * 4 - fatG * 9) / 4))
-    const ageWord = m.age % 10 === 1 && m.age % 100 !== 11 ? "год" : "года"
+    const ageWord = ageSuffix(m.age)
 
     return {
       bmr: Math.round(bmr),
@@ -262,7 +271,7 @@ export function calculateNutrition(
   const proteinG = Math.round(Math.max(95, m.weight * 1.75))
   const fatG = Math.round(Math.max(48, m.weight * 0.85))
   const carbsG = Math.max(110, Math.round((targetKcal - proteinG * 4 - fatG * 9) / 4))
-  const ageWord = m.age % 10 === 1 && m.age % 100 !== 11 ? "год" : "года"
+  const ageWord = ageSuffix(m.age)
 
   return {
     bmr: Math.round(bmr),
