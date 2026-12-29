@@ -1,0 +1,123 @@
+import { useEffect, useRef, useState } from "react"
+
+export interface RestTimerState {
+  endTime: number
+  totalSec: number
+  label: string
+}
+
+interface RestTimerBarProps {
+  timer: RestTimerState | null
+  onAdjust: (deltaSec: number) => void
+  onStop: () => void
+}
+
+function playFinishBeep(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    for (const offset of [0, 0.22]) {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = "sine"
+      osc.frequency.value = 880
+      gain.gain.setValueAtTime(0.14, ctx.currentTime + offset)
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.18)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(ctx.currentTime + offset)
+      osc.stop(ctx.currentTime + offset + 0.19)
+    }
+  } catch {
+    // Web Audio may be blocked without user gesture
+  }
+  try {
+    if (navigator.vibrate) {
+      navigator.vibrate([180, 90, 180])
+    }
+  } catch {
+    // Ignore unsupported vibration
+  }
+}
+
+export function RestTimerBar(props: RestTimerBarProps) {
+  const [remainingSec, setRemainingSec] = useState(0)
+  const beepedEndRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!props.timer) {
+      setRemainingSec(0)
+      beepedEndRef.current = null
+      return
+    }
+
+    const activeTimer = props.timer
+    const sync = () => {
+      const left = Math.ceil((activeTimer.endTime - Date.now()) / 1000)
+      const clamped = Math.max(0, left)
+      setRemainingSec(clamped)
+      if (clamped === 0 && beepedEndRef.current !== activeTimer.endTime) {
+        beepedEndRef.current = activeTimer.endTime
+        playFinishBeep()
+      }
+    }
+
+    sync()
+    const interval = window.setInterval(sync, 250)
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") sync()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [props.timer])
+
+  if (!props.timer) return null
+
+  const done = remainingSec <= 0
+  const mins = Math.floor(remainingSec / 60)
+  const secs = remainingSec % 60
+  const clockStr = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+  const pct =
+    props.timer.totalSec > 0
+      ? Math.max(0, Math.min(100, (remainingSec / props.timer.totalSec) * 100))
+      : 0
+
+  return (
+    <div className={`timer-bar visible ${done ? "done" : ""}`} role="status" aria-live="polite">
+      <div className="timer-progress-track">
+        <div className="timer-progress-fill" style={{ width: `${done ? 100 : pct}%` }} />
+      </div>
+      <div className="timer-content">
+        <div className="timer-info">
+          <span className="timer-lbl">
+            {done ? "Отдых завершен — можно к подходу!" : `Отдых · ${props.timer.label}`}
+          </span>
+          <span className="timer-clock">{clockStr}</span>
+        </div>
+        <div className="timer-btns">
+          <button type="button" className="t-btn" onClick={() => props.onAdjust(-15)}>
+            −15с
+          </button>
+          <button type="button" className="t-btn" onClick={() => props.onAdjust(15)}>
+            +15с
+          </button>
+          <button
+            type="button"
+            className="t-btn"
+            onClick={props.onStop}
+            aria-label="Закрыть таймер"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

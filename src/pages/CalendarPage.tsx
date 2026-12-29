@@ -1,0 +1,668 @@
+import { useMemo, useState } from "react"
+import { todayIsoDate } from "../db/storage"
+import { calculateTonnage, countCompletedSets } from "../domain/progression"
+import type {
+  ActivityEntry,
+  ActivityType,
+  ProfileConfig,
+  ProfileState,
+  WorkoutLog,
+} from "../types/models"
+
+interface CalendarPageProps {
+  profileCfg: ProfileConfig
+  profileState: ProfileState
+  onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
+  onToast: (message: string) => void
+}
+
+const MONTH_NAMES_RU = [
+  "Январь",
+  "Февраль",
+  "Март",
+  "Апрель",
+  "Май",
+  "Июнь",
+  "Июль",
+  "Август",
+  "Сентябрь",
+  "Октябрь",
+  "Ноябрь",
+  "Декабрь",
+]
+
+const WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+function formatIso(year: number, monthIndex: number, day: number): string {
+  return `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+}
+
+function buildMonthGrid(year: number, monthIndex: number): Array<string | null> {
+  const firstDay = new Date(year, monthIndex, 1)
+  const startDow = (firstDay.getDay() + 6) % 7 // Monday = 0
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate()
+  const cells: Array<string | null> = []
+  for (let i = 0; i < startDow; i++) cells.push(null)
+  for (let d = 1; d <= daysInMonth; d++) cells.push(formatIso(year, monthIndex, d))
+  while (cells.length % 7 !== 0) cells.push(null)
+  return cells
+}
+
+function computeStreak(activeDates: Set<string>): number {
+  if (activeDates.size === 0) return 0
+  const sorted = Array.from(activeDates).sort().reverse()
+  const today = todayIsoDate()
+  const yesterdayDate = new Date()
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+  const yesterday = formatIso(
+    yesterdayDate.getFullYear(),
+    yesterdayDate.getMonth(),
+    yesterdayDate.getDate(),
+  )
+
+  if (sorted[0] !== today && sorted[0] !== yesterday) return 0
+
+  let streak = 1
+  let cursor = new Date(`${sorted[0]}T12:00:00`)
+  for (let i = 1; i < sorted.length; i++) {
+    cursor.setDate(cursor.getDate() - 1)
+    const expected = formatIso(cursor.getFullYear(), cursor.getMonth(), cursor.getDate())
+    if (sorted[i] === expected) {
+      streak += 1
+    } else {
+      break
+    }
+  }
+  return streak
+}
+
+export function CalendarPage(props: CalendarPageProps) {
+  const ps = props.profileState
+  const today = todayIsoDate()
+  const [viewYear, setViewYear] = useState(() => Number(today.slice(0, 4)))
+  const [viewMonth, setViewMonth] = useState(() => Number(today.slice(5, 7)) - 1)
+  const [selectedDate, setSelectedDate] = useState(today)
+
+  const [stepsInputOpen, setStepsInputOpen] = useState(false)
+  const [stepsVal, setStepsVal] = useState("10000")
+  const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null)
+  const [editDate, setEditDate] = useState("")
+  const [editNote, setEditNote] = useState("")
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+
+  const monthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}`
+  const gridCells = useMemo(
+    () => buildMonthGrid(viewYear, viewMonth),
+    [viewYear, viewMonth],
+  )
+
+  const workoutsByDate = useMemo(() => {
+    const map = new Map<string, WorkoutLog[]>()
+    for (const w of ps.workoutLogs) {
+      const list = map.get(w.date) ?? []
+      list.push(w)
+      map.set(w.date, list)
+    }
+    return map
+  }, [ps.workoutLogs])
+
+  const activitiesByDate = useMemo(() => {
+    const map = new Map<string, ActivityEntry[]>()
+    for (const a of ps.activities) {
+      const list = map.get(a.date) ?? []
+      list.push(a)
+      map.set(a.date, list)
+    }
+    return map
+  }, [ps.activities])
+
+  const measurementsByDate = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const m of ps.measurementsHistory) {
+      map.set(m.date, m.values.weight)
+    }
+    return map
+  }, [ps.measurementsHistory])
+
+  const monthStats = useMemo(() => {
+    const monthWorkouts = ps.workoutLogs.filter((w) => w.date.startsWith(monthPrefix))
+    const monthActivities = ps.activities.filter((a) => a.date.startsWith(monthPrefix))
+    const tonnage = monthWorkouts.reduce((sum, w) => sum + w.totalTonnageKg, 0)
+    const groupAndPosture = monthActivities.filter(
+      (a) => a.type === "group_class" || a.type === "posture",
+    ).length
+
+    const activeDates = new Set<string>()
+    for (const w of ps.workoutLogs) activeDates.add(w.date)
+    for (const a of ps.activities) activeDates.add(a.date)
+
+    return {
+      workoutsCount: monthWorkouts.length,
+      tonnage: Math.round(tonnage),
+      streak: computeStreak(activeDates),
+      activeDaysInMonth: new Set([
+        ...monthWorkouts.map((w) => w.date),
+        ...monthActivities.map((a) => a.date),
+      ]).size,
+      groupAndPosture,
+    }
+  }, [ps.workoutLogs, ps.activities, monthPrefix])
+
+  const shiftMonth = (delta: number) => {
+    const d = new Date(viewYear, viewMonth + delta, 1)
+    setViewYear(d.getFullYear())
+    setViewMonth(d.getMonth())
+  }
+
+  const addQuickActivity = (
+    type: ActivityType,
+    label: string,
+    extra: Partial<Pick<ActivityEntry, "durationMin" | "steps" | "caloriesEst">>,
+  ) => {
+    const entry: ActivityEntry = {
+      id: `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      profileId: props.profileCfg.id,
+      date: selectedDate,
+      type,
+      label,
+      ...extra,
+    }
+    props.onUpdateProfile((prev) => ({
+      ...prev,
+      activities: [entry, ...prev.activities],
+    }))
+    props.onToast(`Добавлено: ${label}`)
+  }
+
+  const handleDeleteActivity = (id: string) => {
+    props.onUpdateProfile((prev) => ({
+      ...prev,
+      activities: prev.activities.filter((a) => a.id !== id),
+    }))
+    props.onToast("Активность удалена")
+  }
+
+  const handleStartEditWorkout = (w: WorkoutLog) => {
+    setEditingWorkoutId(w.id)
+    setEditDate(w.date)
+    setEditNote(w.note)
+  }
+
+  const handleSaveWorkoutMeta = (w: WorkoutLog) => {
+    const nextDate = editDate || w.date
+    props.onUpdateProfile((prev) => ({
+      ...prev,
+      workoutLogs: prev.workoutLogs.map((item) =>
+        item.id === w.id
+          ? {
+              ...item,
+              date: nextDate,
+              note: editNote.trim(),
+            }
+          : item,
+      ),
+    }))
+    if (nextDate !== selectedDate) {
+      setSelectedDate(nextDate)
+      const parts = nextDate.split("-")
+      if (parts.length === 3) {
+        setViewYear(Number(parts[0]))
+        setViewMonth(Number(parts[1]) - 1)
+      }
+    }
+    setEditingWorkoutId(null)
+    props.onToast("Тренировка обновлена")
+  }
+
+  const handleUpdateLoggedSet = (
+    workoutId: string,
+    exIdx: number,
+    setId: string,
+    field: "weightKg" | "reps",
+    raw: string,
+  ) => {
+    const clean = raw.replace(",", ".").trim()
+    const num = clean ? Number(clean) : null
+    if (clean && (num === null || !Number.isFinite(num) || num < 0)) return
+
+    props.onUpdateProfile((prev) => ({
+      ...prev,
+      workoutLogs: prev.workoutLogs.map((w) => {
+        if (w.id !== workoutId) return w
+        const nextExercises = w.exercises.map((ex, idx) => {
+          if (idx !== exIdx) return ex
+          return {
+            ...ex,
+            sets: ex.sets.map((s) => (s.id === setId ? { ...s, [field]: num } : s)),
+          }
+        })
+        return {
+          ...w,
+          exercises: nextExercises,
+          totalTonnageKg: calculateTonnage(nextExercises),
+          totalSets: countCompletedSets(nextExercises),
+        }
+      }),
+    }))
+  }
+
+  const handleDeleteWorkout = (workoutId: string) => {
+    props.onUpdateProfile((prev) => ({
+      ...prev,
+      workoutLogs: prev.workoutLogs.filter((w) => w.id !== workoutId),
+    }))
+    setConfirmDeleteId(null)
+    props.onToast("Тренировка удалена из календаря")
+  }
+
+  const dayWorkouts = workoutsByDate.get(selectedDate) ?? []
+  const dayActivities = activitiesByDate.get(selectedDate) ?? []
+  const dayMeasurement = ps.measurementsHistory.find((m) => m.date === selectedDate)
+
+  return (
+    <section className="page active">
+      {/* Monthly KPI strip */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-k">Тренировок</div>
+          <div className="kpi-v">{monthStats.workoutsCount}</div>
+          <div className="kpi-s">за {MONTH_NAMES_RU[viewMonth].toLowerCase()}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-k">Тоннаж</div>
+          <div className="kpi-v">
+            {monthStats.tonnage >= 1000
+              ? `${(monthStats.tonnage / 1000).toFixed(1)} т`
+              : `${monthStats.tonnage} кг`}
+          </div>
+          <div className="kpi-s">поднято за месяц</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-k">Активных дн.</div>
+          <div className="kpi-v">{monthStats.activeDaysInMonth}</div>
+          <div className="kpi-s">
+            серия: <strong>{monthStats.streak} дн.</strong>
+          </div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-k">Групп. + Осанка</div>
+          <div className="kpi-v">{monthStats.groupAndPosture}</div>
+          <div className="kpi-s">доп. сессий</div>
+        </div>
+      </div>
+
+      {/* Calendar Card */}
+      <div className="card">
+        <div className="cal-header">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => shiftMonth(-1)}
+            aria-label="Предыдущий месяц"
+          >
+            ←
+          </button>
+          <div className="cal-month-title">
+            {MONTH_NAMES_RU[viewMonth]} {viewYear}
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => shiftMonth(1)}
+            aria-label="Следующий месяц"
+          >
+            →
+          </button>
+        </div>
+
+        <div className="cal-weekdays">
+          {WEEKDAYS_RU.map((wd) => (
+            <span key={wd}>{wd}</span>
+          ))}
+        </div>
+
+        <div className="cal-grid">
+          {gridCells.map((iso, idx) => {
+            if (!iso) {
+              return <div key={`empty-${idx}`} className="cal-cell empty" />
+            }
+            const dayNum = Number(iso.slice(8, 10))
+            const ws = workoutsByDate.get(iso) ?? []
+            const acts = activitiesByDate.get(iso) ?? []
+            const hasMeasure = measurementsByDate.has(iso)
+            const isToday = iso === today
+            const isSelected = iso === selectedDate
+
+            const hasGroup = acts.some((a) => a.type === "group_class")
+            const hasPosture = acts.some((a) => a.type === "posture")
+            const hasSteps = acts.some((a) => a.type === "steps")
+            const hasCardio = acts.some((a) => a.type === "cardio")
+
+            return (
+              <button
+                key={iso}
+                type="button"
+                className={`cal-cell ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}`}
+                onClick={() => setSelectedDate(iso)}
+              >
+                <span className="cal-day-num">{dayNum}</span>
+                <div className="cal-badges">
+                  {ws.map((w) => (
+                    <span key={w.id} className={`cal-day-tag day-${w.day}`}>
+                      {w.day}
+                    </span>
+                  ))}
+                  {hasGroup && <span className="cal-ico" title="Групповая">💃</span>}
+                  {hasPosture && <span className="cal-ico" title="Осанка">🧘</span>}
+                  {hasSteps && <span className="cal-ico" title="Шаги">👟</span>}
+                  {hasCardio && <span className="cal-ico" title="Кардио">🏃</span>}
+                  {hasMeasure && <span className="cal-ico" title="Замер">📏</span>}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Selected Day Detail Panel */}
+      <div className="card">
+        <div className="card-title">
+          <span>📅 {selectedDate}</span>
+          {selectedDate === today && <span className="pill pill-hi">Сегодня</span>}
+        </div>
+        <div className="card-sub">Быстро добавить активность за выбранную дату:</div>
+
+        <div className="quick-act-grid">
+          <button
+            type="button"
+            className="quick-act-btn"
+            onClick={() =>
+              addQuickActivity("group_class", "Групповая тренировка", {
+                durationMin: 50,
+                caloriesEst: 280,
+              })
+            }
+          >
+            💃 + Групповая (50 мин)
+          </button>
+          <button
+            type="button"
+            className="quick-act-btn"
+            onClick={() =>
+              addQuickActivity("posture", "Утренняя осанка", { durationMin: 15 })
+            }
+          >
+            🧘 + Утренняя осанка
+          </button>
+          <button
+            type="button"
+            className="quick-act-btn"
+            onClick={() => setStepsInputOpen((v) => !v)}
+          >
+            👟 + Шаги
+          </button>
+          <button
+            type="button"
+            className="quick-act-btn"
+            onClick={() =>
+              addQuickActivity("cardio", "Кардио / ходьба в горку", {
+                durationMin: 20,
+                caloriesEst: 170,
+              })
+            }
+          >
+            🏃 + Кардио (20 мин)
+          </button>
+        </div>
+
+        {stepsInputOpen && (
+          <div className="steps-inline-form">
+            <input
+              type="number"
+              min={500}
+              max={60000}
+              step={500}
+              value={stepsVal}
+              onChange={(ev) => setStepsVal(ev.target.value)}
+              aria-label="Количество шагов"
+            />
+            <button
+              type="button"
+              className="btn-primary btn-compact"
+              onClick={() => {
+                const count = Math.max(500, parseInt(stepsVal, 10) || 10000)
+                addQuickActivity("steps", `Шаги: ${count.toLocaleString("ru-RU")}`, {
+                  steps: count,
+                })
+                setStepsInputOpen(false)
+              }}
+            >
+              Записать
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => setStepsInputOpen(false)}
+            >
+              Отмена
+            </button>
+          </div>
+        )}
+
+        {/* Day workouts */}
+        {dayWorkouts.length > 0 && (
+          <div className="day-detail-section">
+            <div className="detail-block-title">Силовые тренировки</div>
+            {dayWorkouts.map((w) => {
+              const isEditing = editingWorkoutId === w.id
+              return (
+                <div key={w.id} className="logged-workout-card">
+                  <div className="logged-workout-head">
+                    <div>
+                      <strong>День {w.day}</strong> · {w.durationMin} мин ·{" "}
+                      {Math.round(w.totalTonnageKg)} кг · {w.totalSets} подх.
+                    </div>
+                    <div className="logged-workout-actions">
+                      <button
+                        type="button"
+                        className="btn-inline"
+                        onClick={() =>
+                          isEditing
+                            ? setEditingWorkoutId(null)
+                            : handleStartEditWorkout(w)
+                        }
+                      >
+                        {isEditing ? "Готово" : "✎ Изм."}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-inline danger"
+                        onClick={() => setConfirmDeleteId(w.id)}
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+
+                  {w.prs.length > 0 && (
+                    <div className="logged-prs">
+                      {w.prs.map((pr, i) => (
+                        <span key={i} className="pill pill-ok">
+                          🏆 {pr}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {isEditing ? (
+                    <div className="inline-edit-form" style={{ marginTop: 8 }}>
+                      <div className="edit-grid">
+                        <div className="field">
+                          <label>Дата</label>
+                          <input
+                            type="date"
+                            value={editDate}
+                            onChange={(ev) => setEditDate(ev.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label>Заметка</label>
+                          <input
+                            type="text"
+                            value={editNote}
+                            onChange={(ev) => setEditNote(ev.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-primary btn-compact"
+                        style={{ marginTop: 8 }}
+                        onClick={() => handleSaveWorkoutMeta(w)}
+                      >
+                        Сохранить дату и заметку
+                      </button>
+                    </div>
+                  ) : (
+                    w.note && <div className="logged-note">«{w.note}»</div>
+                  )}
+
+                  <div className="logged-ex-list">
+                    {w.exercises.map((ex, exIdx) => (
+                      <div key={`${ex.slot}-${exIdx}`} className="logged-ex-item">
+                        <div className="logged-ex-name">{ex.exerciseName}</div>
+                        {isEditing ? (
+                          <div className="logged-edit-sets">
+                            {ex.sets.map((s, si) => (
+                              <div key={s.id} className="logged-edit-set-row">
+                                <span>#{si + 1}</span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={s.weightKg ?? ""}
+                                  onChange={(ev) =>
+                                    handleUpdateLoggedSet(
+                                      w.id,
+                                      exIdx,
+                                      s.id,
+                                      "weightKg",
+                                      ev.target.value,
+                                    )
+                                  }
+                                />
+                                <span>×</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={s.reps ?? ""}
+                                  onChange={(ev) =>
+                                    handleUpdateLoggedSet(
+                                      w.id,
+                                      exIdx,
+                                      s.id,
+                                      "reps",
+                                      ev.target.value,
+                                    )
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="logged-sets-line">
+                            {ex.sets
+                              .map(
+                                (s) =>
+                                  `${s.weightKg ?? "BW"}×${s.reps ?? "?"}${s.rir !== null ? ` (RIR ${s.rir})` : ""}`,
+                              )
+                              .join("  ·  ")}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {confirmDeleteId === w.id && (
+                    <div className="confirm-bar">
+                      <span>Удалить эту тренировку?</span>
+                      <button
+                        type="button"
+                        className="btn-danger-solid"
+                        onClick={() => handleDeleteWorkout(w.id)}
+                      >
+                        Да, удалить
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-compact"
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        Отмена
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Day activities */}
+        {dayActivities.length > 0 && (
+          <div className="day-detail-section">
+            <div className="detail-block-title">Активности</div>
+            <div className="act-list">
+              {dayActivities.map((act) => (
+                <div key={act.id} className="act-item">
+                  <div>
+                    <strong>{act.label}</strong>
+                    <div className="act-meta">
+                      {[
+                        act.durationMin ? `${act.durationMin} мин` : null,
+                        act.caloriesEst ? `~${act.caloriesEst} ккал` : null,
+                        act.note ?? null,
+                      ]
+                        .filter((x): x is string => Boolean(x))
+                        .join(" · ")}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-inline danger"
+                    onClick={() => handleDeleteActivity(act.id)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Day measurement */}
+        {dayMeasurement && (
+          <div className="day-detail-section">
+            <div className="detail-block-title">📏 Замер за этот день</div>
+            <div className="act-item">
+              <div>
+                <strong>Вес: {dayMeasurement.values.weight} кг</strong>
+                <div className="act-meta">
+                  Талия {dayMeasurement.values.waist} см · Бока {dayMeasurement.values.sides} см ·
+                  Грудь {dayMeasurement.values.chest} см · Ягодицы {dayMeasurement.values.glutes} см
+                </div>
+              </div>
+              {dayMeasurement.isBaseline && <span className="pill pill-muted">Старт</span>}
+            </div>
+          </div>
+        )}
+
+        {dayWorkouts.length === 0 && dayActivities.length === 0 && !dayMeasurement && (
+          <div className="empty-day-hint">
+            За {selectedDate} записей пока нет. Сохраните тренировку во вкладке «Тренировки» или
+            отметьте активность кнопками выше.
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}

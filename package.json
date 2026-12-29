@@ -1,0 +1,26 @@
+{
+  "name": "fullbody-pro",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && bun run scripts/generate-sw.ts",
+    "preview": "vite preview",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "assets": "bun run scripts/fetch-assets.ts"
+  },
+  "dependencies": {
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.15",
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
+    "@vitejs/plugin-react": "4.4.1",
+    "typescript": "5.8.3",
+    "vite": "6.3.5"
+  }
+}
