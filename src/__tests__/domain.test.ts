@@ -1,4 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync, readdirSync, statSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { EXERCISE_ANIMATIONS } from "../data/exercise-animations"
+import {
+  EXERCISE_GUIDES_BY_DB_ID,
+  buildYouTubeTechniqueUrl,
+  getExerciseGuide,
+} from "../data/exercise-guides"
 import { EXERCISE_MEDIA } from "../data/exercise-media"
 import { PROFILES } from "../data/profiles"
 import { parseBackupJson, serializeBackup } from "../db/backup"
@@ -7,6 +15,7 @@ import {
   createDefaultAppState,
   createDefaultProfileState,
   migrateLegacyState,
+  sanitizeAppState,
   sanitizeProfileState,
   sanitizeStepperSession,
 } from "../db/storage"
@@ -42,6 +51,13 @@ import {
   getStepperMilestoneCue,
   getWeekStepperDays,
 } from "../domain/stepper"
+import {
+  buildWarmupPlan,
+  calculateBarbellPlates,
+  collectExerciseTrendSeries,
+  collectStrengthSummary,
+  filterExerciseLibrary,
+} from "../domain/workout-helpers"
 import type { ActivityEntry, WorkoutLog } from "../types/models"
 
 describe("Exercise media coverage", () => {
@@ -1024,5 +1040,541 @@ describe("Stepper domain engine, storage, AI coach & FitlyHub backups", () => {
       ...state,
     })
     expect(parseBackupJson(foreignJson).ok).toBe(false)
+  })
+})
+
+describe("Exercise animations & guides coverage", () => {
+  test("every built-in exercise option for Dima and Zhenya resolves a valid EXERCISE_ANIMATIONS entry", () => {
+    const invalid: string[] = []
+    for (const profile of Object.values(PROFILES)) {
+      for (const pool of Object.values(profile.pools)) {
+        for (const opt of pool.options) {
+          const media = EXERCISE_MEDIA[opt.id]
+          const anim = media ? EXERCISE_ANIMATIONS[media.dbId] : undefined
+          if (!anim || !/^\d{4}$/.test(anim.gifId) || anim.gifName.trim().length === 0) {
+            invalid.push(`${profile.id}:${opt.id}->${media?.dbId ?? "missing"}`)
+          }
+        }
+      }
+    }
+    expect(invalid).toEqual([])
+  })
+
+  test("every built-in exercise option resolves a complete EXERCISE_GUIDES_BY_DB_ID entry", () => {
+    const validDifficulties = new Set(["beginner", "intermediate", "advanced"])
+    const incomplete: string[] = []
+
+    for (const profile of Object.values(PROFILES)) {
+      for (const pool of Object.values(profile.pools)) {
+        for (const opt of pool.options) {
+          const media = EXERCISE_MEDIA[opt.id]
+          const guide = media ? EXERCISE_GUIDES_BY_DB_ID[media.dbId] : undefined
+          const isValid =
+            guide !== undefined &&
+            validDifficulties.has(guide.difficulty) &&
+            guide.steps.length >= 3 &&
+            guide.beginnerTips.length >= 2 &&
+            guide.commonMistakes.length >= 2 &&
+            guide.tempoPhases.length === 3 &&
+            guide.breathing.trim().length > 0 &&
+            guide.videoQuery.trim().length > 0
+
+          if (!isValid) {
+            incomplete.push(`${profile.id}:${opt.id}->${media?.dbId ?? "missing"}`)
+          }
+        }
+      }
+    }
+    expect(incomplete).toEqual([])
+  })
+
+  test("getExerciseGuide handles built-in, custom, and unknown IDs and buildYouTubeTechniqueUrl builds valid URLs", () => {
+    const builtIn = getExerciseGuide("squat_bb")
+    expect(builtIn).toBe(EXERCISE_GUIDES_BY_DB_ID.Barbell_Squat)
+
+    const unknownFallback = getExerciseGuide("totally_unknown_exercise")
+    expect(unknownFallback.difficulty).toBe("intermediate")
+    expect(unknownFallback.steps.length).toBeGreaterThanOrEqual(3)
+    expect(unknownFallback.beginnerTips.length).toBeGreaterThanOrEqual(2)
+    expect(unknownFallback.commonMistakes.length).toBeGreaterThanOrEqual(2)
+    expect(unknownFallback.tempoPhases.length).toBe(3)
+    expect(unknownFallback.breathing.length).toBeGreaterThan(0)
+    expect(unknownFallback.videoQuery.length).toBeGreaterThan(0)
+
+    const ps = createDefaultProfileState("dima")
+    ps.customExercises.push({
+      id: "custom_bulgarian",
+      slot: "legs_uni",
+      name: "Болгарские выпады в Смите",
+      sets: 3,
+      reps: "10–12 / нога",
+      rest: 90,
+      rir: "1–2",
+      cue: "Корпус слегка наклонён вперёд",
+      primaryMuscles: ["quadriceps", "glutes"],
+      secondaryMuscles: ["hamstrings"],
+    })
+    const customGuide = getExerciseGuide("custom_bulgarian", ps)
+    expect(customGuide.videoQuery).toContain("Болгарские выпады в Смите")
+    expect(customGuide.videoQuery).toContain("техника")
+    expect(customGuide.steps.length).toBeGreaterThanOrEqual(3)
+
+    const normalUrl = new URL(buildYouTubeTechniqueUrl("жим штанги лежа"))
+    expect(normalUrl.origin).toBe("https://www.youtube.com")
+    expect(normalUrl.pathname).toBe("/results")
+    expect(normalUrl.searchParams.get("search_query")).toBe("жим штанги лежа техника")
+
+    const alreadyTaggedUrl = new URL(
+      buildYouTubeTechniqueUrl("приседания техника выполнения"),
+    )
+    expect(alreadyTaggedUrl.searchParams.get("search_query")).toBe(
+      "приседания техника выполнения",
+    )
+
+    const shortsUrl = new URL(buildYouTubeTechniqueUrl("жим штанги лежа", true))
+    expect(shortsUrl.origin).toBe("https://www.youtube.com")
+    expect(shortsUrl.pathname).toBe("/results")
+    expect(shortsUrl.searchParams.get("search_query")).toBe(
+      "жим штанги лежа техника #shorts",
+    )
+
+    const emptyUrl = new URL(buildYouTubeTechniqueUrl("   ", true))
+    expect(emptyUrl.searchParams.get("search_query")).toContain("упражнения в зале")
+    expect(emptyUrl.searchParams.get("search_query")).toContain("#shorts")
+  })
+})
+
+describe("On-disk WebP assets & art integrity", () => {
+  const publicDir = resolve(import.meta.dir, "../../public")
+
+  test("every unique EXERCISE_MEDIA dbId has valid anim.webp and thumb.webp on disk with zero .jpg files", () => {
+    const exercisesDir = join(publicDir, "exercises")
+    const uniqueDbIds = new Set(Object.values(EXERCISE_MEDIA).map((m) => m.dbId))
+    expect(uniqueDbIds.size).toBeGreaterThan(0)
+
+    const assetIssues: string[] = []
+    const checkAsset = (filePath: string, label: string, minBytes: number) => {
+      if (!existsSync(filePath)) {
+        assetIssues.push(`missing:${label}`)
+        return
+      }
+      const size = statSync(filePath).size
+      if (size <= minBytes) {
+        assetIssues.push(`small:${label}:${size}`)
+      }
+    }
+
+    for (const dbId of uniqueDbIds) {
+      checkAsset(join(exercisesDir, dbId, "anim.webp"), `${dbId}/anim.webp`, 3000)
+      checkAsset(join(exercisesDir, dbId, "thumb.webp"), `${dbId}/thumb.webp`, 800)
+    }
+    expect(assetIssues).toEqual([])
+
+    const jpgFiles: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(fullPath)
+          continue
+        }
+        if (/\.(jpe?g)$/i.test(entry.name)) {
+          jpgFiles.push(fullPath)
+        }
+      }
+    }
+    walk(exercisesDir)
+    expect(jpgFiles).toEqual([])
+  })
+
+  test("all 10 generated artwork WebP files and both Manrope WOFF2 fonts exist and are non-empty", () => {
+    const expectedArtFiles = [
+      "brand-emblem.webp",
+      "avatar-dima.webp",
+      "avatar-zhenya.webp",
+      "hero-workout.webp",
+      "hero-stepper.webp",
+      "hero-progress.webp",
+      "hero-coach.webp",
+      "hero-academy.webp",
+      "badge-trophy.webp",
+      "empty-rest.webp",
+    ]
+
+    for (const file of expectedArtFiles) {
+      const fullPath = join(publicDir, "art", file)
+      expect(existsSync(fullPath)).toBe(true)
+      expect(statSync(fullPath).size).toBeGreaterThan(0)
+    }
+
+    const expectedFonts = ["manrope-cyrillic.woff2", "manrope-latin.woff2"]
+    for (const font of expectedFonts) {
+      const fullPath = join(publicDir, "fonts", font)
+      expect(existsSync(fullPath)).toBe(true)
+      expect(statSync(fullPath).size).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe("Settings state & backup persistence", () => {
+  test("createDefaultAppState initializes settings defaults cleanly", () => {
+    const dimaDefault = createDefaultAppState()
+    expect(dimaDefault.accentPreset).toBe("auto")
+    expect(dimaDefault.beginnerMode).toBe(false)
+    expect(dimaDefault.soundEnabled).toBe(true)
+
+    const zhenyaDefault = createDefaultAppState("zhenya")
+    expect(zhenyaDefault.accentPreset).toBe("auto")
+    expect(zhenyaDefault.beginnerMode).toBe(false)
+    expect(zhenyaDefault.soundEnabled).toBe(true)
+  })
+
+  test("sanitizeAppState preserves valid settings and falls back safely on invalid or legacy values", () => {
+    const preserved = sanitizeAppState({
+      version: 3,
+      theme: "light",
+      accentPreset: "emerald",
+      beginnerMode: true,
+      soundEnabled: false,
+      activeProfile: "dima",
+      profiles: { dima: {}, zhenya: {} },
+    })
+    expect(preserved.accentPreset).toBe("emerald")
+    expect(preserved.beginnerMode).toBe(true)
+    expect(preserved.soundEnabled).toBe(false)
+
+    const invalid = sanitizeAppState({
+      version: 3,
+      accentPreset: "neon-purple",
+      beginnerMode: "yes",
+      soundEnabled: "off",
+      profiles: { dima: {}, zhenya: {} },
+    })
+    expect(invalid.accentPreset).toBe("auto")
+    expect(invalid.beginnerMode).toBe(false)
+    expect(invalid.soundEnabled).toBe(true)
+
+    const legacyWithoutSettings = sanitizeAppState({
+      version: 3,
+      theme: "dark",
+      activeProfile: "zhenya",
+      profiles: { dima: {}, zhenya: {} },
+    })
+    expect(legacyWithoutSettings.activeProfile).toBe("zhenya")
+    expect(legacyWithoutSettings.accentPreset).toBe("auto")
+    expect(legacyWithoutSettings.beginnerMode).toBe(false)
+    expect(legacyWithoutSettings.soundEnabled).toBe(true)
+  })
+
+  test("serializeBackup and parseBackupJson round-trip accentPreset, beginnerMode, and soundEnabled", () => {
+    const state = createDefaultAppState("dima")
+    state.accentPreset = "emerald"
+    state.beginnerMode = true
+    state.soundEnabled = false
+
+    const json = serializeBackup(state)
+    const parsed = parseBackupJson(json)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    expect(parsed.state.accentPreset).toBe("emerald")
+    expect(parsed.state.beginnerMode).toBe(true)
+    expect(parsed.state.soundEnabled).toBe(false)
+  })
+})
+
+describe("Workout helpers", () => {
+  test("calculateBarbellPlates handles normal loads, bar-only, below-bar, remainders, and custom bars", () => {
+    const sixty = calculateBarbellPlates(60)
+    expect(sixty).toEqual({
+      barKg: 20,
+      targetKg: 60,
+      achievableKg: 60,
+      remainderKg: 0,
+      platesPerSide: [{ weight: 20, count: 1 }],
+    })
+
+    const fiftySevenFive = calculateBarbellPlates(57.5)
+    expect(fiftySevenFive).toEqual({
+      barKg: 20,
+      targetKg: 57.5,
+      achievableKg: 57.5,
+      remainderKg: 0,
+      platesPerSide: [
+        { weight: 15, count: 1 },
+        { weight: 2.5, count: 1 },
+        { weight: 1.25, count: 1 },
+      ],
+    })
+
+    const barOnly = calculateBarbellPlates(20)
+    expect(barOnly).toEqual({
+      barKg: 20,
+      targetKg: 20,
+      achievableKg: 20,
+      remainderKg: 0,
+      platesPerSide: [],
+    })
+
+    expect(calculateBarbellPlates(15)).toBeNull()
+    expect(calculateBarbellPlates(Number.NaN)).toBeNull()
+    expect(calculateBarbellPlates(40, 0)).toBeNull()
+
+    const unachievable = calculateBarbellPlates(51)
+    expect(unachievable).toEqual({
+      barKg: 20,
+      targetKg: 51,
+      achievableKg: 50,
+      remainderKg: 1,
+      platesPerSide: [{ weight: 15, count: 1 }],
+    })
+
+    const ezBar = calculateBarbellPlates(35, 10)
+    expect(ezBar).toEqual({
+      barKg: 10,
+      targetKg: 35,
+      achievableKg: 35,
+      remainderKg: 0,
+      platesPerSide: [
+        { weight: 10, count: 1 },
+        { weight: 2.5, count: 1 },
+      ],
+    })
+  })
+
+  test("buildWarmupPlan returns cardio, mobility, and 3 rounded ramp sets for barbell exercises and omits ramps for bodyweight/timed", () => {
+    const squatBb = PROFILES.dima.pools.quads_heavy.options[0] // Приседания со штангой, unit кг (step 2.5)
+    const plan = buildWarmupPlan("A", squatBb, 80)
+
+    const cardio = plan.filter((s) => s.category === "cardio")
+    const mobility = plan.filter((s) => s.category === "mobility")
+    const ramps = plan.filter((s) => s.category === "ramp")
+
+    expect(cardio.length).toBe(1)
+    expect(mobility.length).toBe(2)
+    expect(ramps.length).toBe(3)
+    expect(ramps.map((r) => r.weightKg)).toEqual([40, 55, 67.5])
+    expect(ramps.map((r) => r.reps)).toEqual(["8", "5", "2–3"])
+
+    const pullups = PROFILES.dima.pools.back_vertical.options[1] // bodyweight
+    const bwPlan = buildWarmupPlan("B", pullups, 65)
+    expect(bwPlan.filter((s) => s.category === "cardio").length).toBe(1)
+    expect(bwPlan.filter((s) => s.category === "mobility").length).toBe(2)
+    expect(bwPlan.filter((s) => s.category === "ramp").length).toBe(0)
+
+    const plank = PROFILES.zhenya.pools.z_core_a.options[0] // 35–50 сек timed
+    const timedPlan = buildWarmupPlan("C", plank, 20)
+    expect(timedPlan.filter((s) => s.category === "cardio").length).toBe(1)
+    expect(timedPlan.filter((s) => s.category === "mobility").length).toBe(2)
+    expect(timedPlan.filter((s) => s.category === "ramp").length).toBe(0)
+  })
+
+  test("collectStrengthSummary & collectExerciseTrendSeries aggregate stats, sort PRs by best1RM, exclude warmups/uncompleted, and sort trends chronologically", () => {
+    const logs: WorkoutLog[] = [
+      {
+        id: "w3",
+        profileId: "dima",
+        date: "2026-12-20",
+        day: "A",
+        startedAt: "2026-12-20T10:00:00Z",
+        finishedAt: "2026-12-20T11:00:00Z",
+        durationMin: 60,
+        totalTonnageKg: 0,
+        totalSets: 0,
+        note: "",
+        prs: [],
+        exercises: [
+          {
+            slot: "quads_heavy",
+            exerciseId: "squat_bb",
+            exerciseName: "Приседания со штангой",
+            unit: "кг",
+            sets: [
+              { id: "w_ignore", weightKg: 120, reps: 5, rir: 4, completed: true, isWarmup: true },
+              { id: "u_ignore", weightKg: 130, reps: 5, rir: 0, completed: false },
+              { id: "s1", weightKg: 70, reps: 8, rir: 2, completed: true },
+            ],
+          },
+          {
+            slot: "chest_flat",
+            exerciseId: "bench_bb",
+            exerciseName: "Жим штанги лежа",
+            unit: "кг",
+            sets: [{ id: "b1", weightKg: 50, reps: 8, rir: 1, completed: true }],
+          },
+        ],
+      },
+      {
+        id: "w1",
+        profileId: "dima",
+        date: "2026-12-10",
+        day: "A",
+        startedAt: "2026-12-10T10:00:00Z",
+        finishedAt: "2026-12-10T11:00:00Z",
+        durationMin: 60,
+        totalTonnageKg: 0,
+        totalSets: 0,
+        note: "",
+        prs: [],
+        exercises: [
+          {
+            slot: "quads_heavy",
+            exerciseId: "squat_bb",
+            exerciseName: "Приседания со штангой",
+            unit: "кг",
+            sets: [{ id: "s0", weightKg: 60, reps: 8, rir: 2, completed: true }],
+          },
+          {
+            slot: "back_vertical",
+            exerciseId: "pullups",
+            exerciseName: "Подтягивания классическим хватом",
+            sets: [{ id: "p0", weightKg: null, reps: 8, rir: 1, completed: true }],
+          },
+        ],
+      },
+      {
+        id: "w2",
+        profileId: "dima",
+        date: "2026-12-15",
+        day: "A",
+        startedAt: "2026-12-15T10:00:00Z",
+        finishedAt: "2026-12-15T11:00:00Z",
+        durationMin: 60,
+        totalTonnageKg: 0,
+        totalSets: 0,
+        note: "",
+        prs: [],
+        exercises: [
+          {
+            slot: "quads_heavy",
+            exerciseId: "squat_bb",
+            exerciseName: "Приседания со штангой",
+            unit: "кг",
+            sets: [{ id: "s2", weightKg: 65, reps: 8, rir: 2, completed: true }],
+          },
+          {
+            slot: "chest_flat",
+            exerciseId: "bench_bb",
+            exerciseName: "Жим штанги лежа",
+            unit: "кг",
+            sets: [{ id: "b2", weightKg: 45, reps: 10, rir: 2, completed: true }],
+          },
+        ],
+      },
+    ]
+
+    const summary = collectStrengthSummary(logs)
+    expect(summary.totalWorkouts).toBe(3)
+    // (70*8 + 50*8) + (60*8) + (65*8 + 45*10) = 960 + 480 + 970 = 2410
+    expect(summary.totalTonnageKg).toBe(2410)
+    expect(summary.totalSets).toBe(6)
+    expect(summary.uniqueExercises).toBe(3)
+    expect(summary.records.length).toBe(2)
+
+    expect(summary.records[0].exerciseId).toBe("squat_bb")
+    expect(summary.records[0].bestWeight).toBe(70)
+    expect(summary.records[0].bestWeightDate).toBe("2026-12-20")
+    expect(summary.records[0].best1RM).toBe(computeEpley1RM(70, 8))
+    expect(summary.records[0].sessionsCount).toBe(3)
+
+    expect(summary.records[1].exerciseId).toBe("bench_bb")
+    expect(summary.records[1].bestWeight).toBe(50)
+    expect(summary.records[1].best1RM).toBe(computeEpley1RM(50, 8))
+    expect(summary.records[1].sessionsCount).toBe(2)
+    expect(summary.records[0].best1RM).toBeGreaterThan(summary.records[1].best1RM)
+
+    const trend = collectExerciseTrendSeries(logs, "squat_bb")
+    expect(trend.unit).toBe("кг")
+    expect(trend.weightPoints).toEqual([
+      { date: "2026-12-10", value: 60 },
+      { date: "2026-12-15", value: 65 },
+      { date: "2026-12-20", value: 70 },
+    ])
+    expect(trend.e1rmPoints).toEqual([
+      { date: "2026-12-10", value: computeEpley1RM(60, 8) },
+      { date: "2026-12-15", value: computeEpley1RM(65, 8) },
+      { date: "2026-12-20", value: computeEpley1RM(70, 8) },
+    ])
+  })
+
+  test("filterExerciseLibrary filters by query with ё/е normalization, difficulty, primary/secondary muscle, and deduplicates by dbId", () => {
+    const ps = createDefaultProfileState("dima")
+
+    const allDima = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "",
+      difficulty: "all",
+      muscle: "all",
+    })
+    const dbIds = allDima
+      .map((item) => item.media?.dbId)
+      .filter((id): id is string => Boolean(id))
+    expect(dbIds.length).toBe(new Set(dbIds).size)
+    expect(dbIds.filter((id) => id === "Leg_Press").length).toBe(1)
+    expect(dbIds.filter((id) => id === "Hack_Squat").length).toBe(1)
+
+    const allBoth = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "",
+      difficulty: "all",
+      muscle: "all",
+      includeOtherProfile: true,
+    })
+    const allBothDbIds = allBoth
+      .map((item) => item.media?.dbId)
+      .filter((id): id is string => Boolean(id))
+    expect(allBothDbIds.length).toBe(new Set(allBothDbIds).size)
+    expect(allBoth.length).toBeGreaterThan(allDima.length)
+
+    const queryWithYo = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "тренажёр",
+      difficulty: "all",
+      muscle: "all",
+    })
+    const queryWithYe = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "тренажер",
+      difficulty: "all",
+      muscle: "all",
+    })
+    expect(queryWithYo.length).toBeGreaterThan(0)
+    expect(queryWithYo.map((i) => i.id)).toEqual(queryWithYe.map((i) => i.id))
+
+    const podYo = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "подъём",
+      difficulty: "all",
+      muscle: "all",
+    })
+    expect(podYo.some((i) => i.id === "leg_raise")).toBe(true)
+
+    const beginnerOnly = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "",
+      difficulty: "beginner",
+      muscle: "all",
+    })
+    expect(beginnerOnly.length).toBeGreaterThan(0)
+    expect(beginnerOnly.every((i) => i.guide.difficulty === "beginner")).toBe(true)
+
+    const advancedOnly = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "",
+      difficulty: "advanced",
+      muscle: "all",
+    })
+    expect(advancedOnly.some((i) => i.id === "squat_bb")).toBe(true)
+    expect(advancedOnly.every((i) => i.guide.difficulty === "advanced")).toBe(true)
+
+    const glutesItems = filterExerciseLibrary(PROFILES.dima, ps, {
+      query: "",
+      difficulty: "all",
+      muscle: "glutes",
+    })
+    // Includes both primary muscle match (hip_thrust) and secondary muscle match (squat_bb)
+    expect(glutesItems.some((i) => i.id === "hip_thrust")).toBe(true)
+    expect(glutesItems.some((i) => i.id === "squat_bb")).toBe(true)
+    expect(
+      glutesItems.every(
+        (i) =>
+          i.media !== null &&
+          (i.media.primaryMuscles.includes("glutes") ||
+            i.media.secondaryMuscles.includes("glutes")),
+      ),
+    ).toBe(true)
   })
 })

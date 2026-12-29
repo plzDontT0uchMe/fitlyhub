@@ -186,7 +186,7 @@ export function evaluateProgression(
     const suggested = topWeight > 0 ? Math.round((topWeight + step) * 10) / 10 : undefined
     return {
       kind: "upgrade",
-      badge: topWeight > 0 ? `🔥 Пора ${stepText}` : "🔥 Можно усложнить",
+      badge: topWeight > 0 ? `Пора ${stepText}` : "Можно усложнить",
       detail:
         suggested !== undefined
           ? `Все ${qualifyingSets.length} подх. с ${topWeight} ${ex.unit ?? "кг"} ≥ ${range.max} повт. Пробуй ${suggested} ${ex.unit ?? "кг"}`

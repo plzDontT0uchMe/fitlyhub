@@ -44,8 +44,10 @@ async function main(): Promise<void> {
 
   const assetFiles = walkFiles(join(DIST_DIR, "assets"))
   const iconFiles = walkFiles(join(DIST_DIR, "icons"))
+  const artFiles = walkFiles(join(DIST_DIR, "art"))
+  const fontFiles = walkFiles(join(DIST_DIR, "fonts"))
   const exerciseFiles = walkFiles(join(DIST_DIR, "exercises")).filter((f) =>
-    f.endsWith(".jpg"),
+    f.endsWith(".webp"),
   )
 
   const coreHashFiles = [
@@ -53,6 +55,8 @@ async function main(): Promise<void> {
     join(DIST_DIR, "manifest.webmanifest"),
     ...assetFiles,
     ...iconFiles,
+    ...artFiles,
+    ...fontFiles,
   ]
   const cacheVersion = await computeFilesHash(coreHashFiles)
   const mediaHash = (await computeFilesHash(exerciseFiles)).slice(0, 10)
@@ -63,6 +67,8 @@ async function main(): Promise<void> {
     "./manifest.webmanifest",
     ...assetFiles.map(toRelUrl),
     ...iconFiles.map(toRelUrl),
+    ...artFiles.map(toRelUrl),
+    ...fontFiles.map(toRelUrl),
   ]
 
   const exerciseImages = exerciseFiles.map(toRelUrl)

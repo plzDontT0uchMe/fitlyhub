@@ -748,6 +748,14 @@ export function getExerciseMedia(
   }
 }
 
+export function getExerciseAnimUrl(dbId: string): string {
+  return `./exercises/${dbId}/anim.webp`
+}
+
+export function getExerciseThumbUrl(dbId: string): string {
+  return `./exercises/${dbId}/thumb.webp`
+}
+
 export function getExerciseImageUrl(dbId: string, frame: 0 | 1): string {
-  return `./exercises/${dbId}/${frame}.jpg`
+  return frame === 0 ? getExerciseThumbUrl(dbId) : getExerciseAnimUrl(dbId)
 }

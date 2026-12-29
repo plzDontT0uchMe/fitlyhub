@@ -3,7 +3,32 @@ export type ThemeMode = "dark" | "light"
 export type DayKey = "A" | "B" | "C"
 export type LevelKey = "start" | "mid" | "goal"
 export type MeasureMode = "stage1" | "ideal"
-export type TabId = "workouts" | "stepper" | "calendar" | "body" | "coach" | "guide"
+export type TabId = "workouts" | "stepper" | "calendar" | "progress" | "coach"
+export type AccentPreset = "auto" | "cobalt" | "coral" | "emerald" | "amber"
+export type ExerciseDifficulty = "beginner" | "intermediate" | "advanced"
+export type ExerciseEquipment =
+  | "barbell"
+  | "dumbbell"
+  | "machine"
+  | "cable"
+  | "bodyweight"
+  | "band"
+  | "cardio"
+export type ExerciseMechanic = "compound" | "isolation" | "cardio"
+
+export interface ExerciseGuide {
+  difficulty: ExerciseDifficulty
+  difficultyNote: string
+  equipment: ExerciseEquipment
+  mechanic: ExerciseMechanic
+  tempo: string
+  tempoPhases: [number, number, number]
+  breathing: string
+  steps: string[]
+  beginnerTips: string[]
+  commonMistakes: string[]
+  videoQuery: string
+}
 
 export type MuscleKey =
   | "abdominals"
@@ -264,6 +289,9 @@ export interface ProfileState {
 export interface AppState {
   version: 3
   theme: ThemeMode
+  accentPreset: AccentPreset
+  beginnerMode: boolean
+  soundEnabled: boolean
   activeProfile: ProfileId
   profiles: Record<ProfileId, ProfileState>
 }

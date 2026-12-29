@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
+  IconCalendar,
+  IconChart,
+  IconChevronRight,
+  IconCoach,
+  IconDumbbell,
+  IconSettings,
+  IconStepper,
+  IconWifiOff,
+  type IconProps,
+} from "./components/Icons"
+import {
   RestTimerBar,
   unlockTimerAudio,
   type RestTimerState,
 } from "./components/RestTimerBar"
+import { SettingsModal } from "./components/SettingsModal"
 import { PROFILES } from "./data/profiles"
 import {
   createDefaultAppState,
@@ -14,7 +26,6 @@ import {
 import { formatStepperClock, getStepperElapsedSec } from "./domain/stepper"
 import { AiCoachPage } from "./pages/AiCoachPage"
 import { CalendarPage } from "./pages/CalendarPage"
-import { GuidePage } from "./pages/GuidePage"
 import { MeasurementsPage } from "./pages/MeasurementsPage"
 import { StepperPage } from "./pages/StepperPage"
 import { WorkoutPage } from "./pages/WorkoutPage"
@@ -24,6 +35,7 @@ import {
   subscribeSwStatus,
 } from "./sw-client"
 import type {
+  AccentPreset,
   AppState,
   ProfileId,
   ProfileState,
@@ -31,12 +43,28 @@ import type {
   TabId,
 } from "./types/models"
 
+interface NavTabItem {
+  id: TabId
+  label: string
+  subtitle: string
+  Icon: (props: IconProps) => React.JSX.Element
+}
+
+const NAV_TABS: NavTabItem[] = [
+  { id: "workouts", label: "Зал", subtitle: "Силовая программа", Icon: IconDumbbell },
+  { id: "stepper", label: "Степпер", subtitle: "Степпер и кардио", Icon: IconStepper },
+  { id: "calendar", label: "Календарь", subtitle: "Календарь активности", Icon: IconCalendar },
+  { id: "progress", label: "Прогресс", subtitle: "Замеры и рекорды", Icon: IconChart },
+  { id: "coach", label: "Коуч", subtitle: "ИИ-коуч и академия", Icon: IconCoach },
+]
+
 export function App() {
   const [appState, setAppState] = useState<AppState>(() =>
     createDefaultAppState(getHashProfile() ?? "dima"),
   )
   const [hydrated, setHydrated] = useState(false)
   const [activeTab, setActiveTab] = useState<TabId>("workouts")
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [targetWorkoutDate, setTargetWorkoutDate] = useState<string | null>(null)
   const [restTimer, setRestTimer] = useState<RestTimerState | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
@@ -82,13 +110,20 @@ export function App() {
     void saveAppState(appState)
   }, [appState, hydrated])
 
-  // Apply theme, profile attribute, and meta tags
+  // Apply theme, profile, accent attributes, and meta theme-color
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", appState.theme)
-    document.documentElement.setAttribute("data-profile", appState.activeProfile)
+    const root = document.documentElement
+    root.setAttribute("data-theme", appState.theme)
+    root.setAttribute("data-profile", appState.activeProfile)
+    if (appState.accentPreset === "auto") {
+      root.removeAttribute("data-accent")
+    } else {
+      root.setAttribute("data-accent", appState.accentPreset)
+    }
+
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta) {
-      meta.setAttribute("content", appState.theme === "dark" ? "#0d1017" : "#f4f6fb")
+      meta.setAttribute("content", appState.theme === "dark" ? "#0B0E14" : "#F5F6FA")
     }
     const statusBarMeta = document.querySelector(
       'meta[name="apple-mobile-web-app-status-bar-style"]',
@@ -99,20 +134,22 @@ export function App() {
         appState.theme === "dark" ? "black-translucent" : "default",
       )
     }
-  }, [appState.theme, appState.activeProfile])
+  }, [appState.theme, appState.activeProfile, appState.accentPreset])
 
   // Sync URL hash changes (#dima, #me -> dima, #zhenya)
   useEffect(() => {
     const onHashChange = () => {
       const target = getHashProfile()
-      if (!target) return
+      if (!target || target === appState.activeProfile) return
+      setRestTimer(null)
+      setTargetWorkoutDate(null)
       setAppState((prev) =>
         prev.activeProfile === target ? prev : { ...prev, activeProfile: target },
       )
     }
     window.addEventListener("hashchange", onHashChange)
     return () => window.removeEventListener("hashchange", onHashChange)
-  }, [])
+  }, [appState.activeProfile])
 
   // Track online/offline & Service Worker cache progress
   useEffect(() => {
@@ -167,6 +204,29 @@ export function App() {
     }))
   }
 
+  const handleSetAccentPreset = (preset: AccentPreset) => {
+    setAppState((prev) => ({
+      ...prev,
+      accentPreset: preset,
+    }))
+  }
+
+  const handleSetBeginnerMode = (enabled: boolean) => {
+    setAppState((prev) => ({
+      ...prev,
+      beginnerMode: enabled,
+    }))
+    showToast(enabled ? "Режим новичка включён" : "Режим новичка выключен")
+  }
+
+  const handleSetSoundEnabled = (enabled: boolean) => {
+    setAppState((prev) => ({
+      ...prev,
+      soundEnabled: enabled,
+    }))
+    showToast(enabled ? "Звуки таймеров включены" : "Звуки таймеров выключены")
+  }
+
   const handleUpdateActiveProfile = useCallback(
     (updater: (prev: ProfileState) => ProfileState) => {
       setAppState((prev) => {
@@ -182,6 +242,15 @@ export function App() {
     },
     [],
   )
+
+  const handleUpdateStepperGoal = (goalMin: number) => {
+    const safeGoal = Math.max(10, Math.min(180, Math.round(goalMin)))
+    handleUpdateActiveProfile((prev) => ({
+      ...prev,
+      stepperGoalMin: safeGoal,
+    }))
+    showToast(`Цель степпера: ${safeGoal} мин/день`)
+  }
 
   const handleStartTimer = useCallback((seconds: number, label: string) => {
     unlockTimerAudio()
@@ -222,10 +291,11 @@ export function App() {
       return
     }
     void requestWarmSwImages()
-    showToast("Обновляем офлайн-кэш фото...")
+    showToast("Обновляем офлайн-кэш анимаций...")
   }
 
   const handleImportState = (nextState: AppState) => {
+    setRestTimer(null)
     setTargetWorkoutDate(null)
     setAppState(nextState)
     try {
@@ -253,74 +323,74 @@ export function App() {
     return (
       <div className="app">
         <div className="loading-splash" role="status" aria-live="polite">
+          <img src="./art/brand-emblem.webp" alt="" className="loading-emblem" />
           <div className="loading-spinner" aria-hidden="true" />
-          <span>Загрузка...</span>
+          <span>Загрузка FitlyHub...</span>
         </div>
       </div>
     )
   }
 
-  const m = profileState.measurements
+  const activeTabMeta = NAV_TABS.find((t) => t.id === activeTab) ?? NAV_TABS[0]
+  const topbarSub = activeTab === "workouts" ? profileCfg.title : activeTabMeta.subtitle
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="topbar-row">
-          <div className="brand">
-            <div className="brand-title">
-              <span aria-hidden="true">⚡</span>
-              <span>FitlyHub</span>
-              <span className="brand-sep" aria-hidden="true">·</span>
-              <span className="brand-name">{profileCfg.displayName}</span>
-            </div>
-            <div className="brand-sub">
-              {profileCfg.title} · {m.weight} → {profileCfg.goalWeightLabel}
+          <div className="brand-lockup">
+            <img src="./art/brand-emblem.webp" alt="" className="brand-emblem" />
+            <div className="brand">
+              <div className="brand-title">FitlyHub</div>
+              <div className="brand-sub">{topbarSub}</div>
             </div>
           </div>
 
           <div className="topbar-actions">
-            <span
-              className={`status-pill ${isOnline ? "online" : "offline"}`}
-              title={
-                isOnline
-                  ? `Онлайн · кэш фото: ${swStatus.cached}/${swStatus.total}`
-                  : "Офлайн-режим активен"
-              }
-            >
-              <span className="status-dot" />
-              {isOnline ? (swStatus.ready ? "Офлайн ✓" : "Онлайн") : "Офлайн"}
-            </span>
+            {!isOnline ? (
+              <span className="status-pill offline" title="Офлайн-режим активен">
+                <IconWifiOff size={12} />
+                <span>Офлайн</span>
+              </span>
+            ) : swStatus.warming ? (
+              <span
+                className="status-pill warming"
+                title={`Загрузка кэша: ${swStatus.cached}/${swStatus.total}`}
+              >
+                <span className="status-dot" />
+                <span>Кэш</span>
+              </span>
+            ) : (
+              <span
+                className="status-pill online compact"
+                title={
+                  swStatus.total > 0
+                    ? `Онлайн · кэш анимаций: ${swStatus.cached}/${swStatus.total}`
+                    : "Онлайн"
+                }
+                aria-label="Онлайн"
+              >
+                <span className="status-dot" />
+              </span>
+            )}
+
             <button
               type="button"
-              className="icon-btn"
-              onClick={handleToggleTheme}
-              title="Сменить тему"
-              aria-label="Сменить тему"
+              className="profile-trigger"
+              onClick={() => setSettingsOpen(true)}
+              aria-label={`Настройки и профиль: ${profileCfg.displayName}`}
             >
-              {appState.theme === "dark" ? "☀️" : "🌙"}
+              <img
+                src={`./art/avatar-${profileId}.webp`}
+                alt=""
+                className="profile-trigger-avatar"
+              />
+              <span className="profile-trigger-name">{profileCfg.displayName}</span>
+              <span className="profile-trigger-ico" aria-hidden="true">
+                <IconSettings size={14} />
+              </span>
             </button>
           </div>
-        </div>
-
-        <div className="profile-switch" role="tablist" aria-label="Выбор профиля">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={profileId === "dima"}
-            className={`prof-btn ${profileId === "dima" ? "active" : ""}`}
-            onClick={() => handleSwitchProfile("dima")}
-          >
-            👤 Дима <small>{PROFILES.dima.shortGoal}</small>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={profileId === "zhenya"}
-            className={`prof-btn ${profileId === "zhenya" ? "active" : ""}`}
-            onClick={() => handleSwitchProfile("zhenya")}
-          >
-            👩 Женя <small>{PROFILES.zhenya.shortGoal}</small>
-          </button>
         </div>
       </header>
 
@@ -332,24 +402,31 @@ export function App() {
         >
           <span className="stepper-live-left">
             <span className="stepper-live-dot" aria-hidden="true" />
+            <IconStepper size={16} className="stepper-live-ico" />
             <span>
-              🪜 Степпер:{" "}
+              Степпер:{" "}
               <strong>
                 {formatStepperClock(getStepperElapsedSec(activeStepper, stepperBarTick))}
               </strong>{" "}
               ({activeStepper.status === "running" ? "идёт" : "пауза"})
             </span>
           </span>
-          <span className="stepper-live-cta">Вернуться →</span>
+          <span className="stepper-live-cta">
+            <span>Вернуться</span>
+            <IconChevronRight size={15} />
+          </span>
         </button>
       )}
 
       <main>
         {activeTab === "workouts" && (
           <WorkoutPage
+            key={profileId}
             profileCfg={profileCfg}
             profileState={profileState}
             targetWorkoutDate={targetWorkoutDate}
+            isOnline={isOnline}
+            beginnerMode={appState.beginnerMode}
             onClearTargetWorkoutDate={() => setTargetWorkoutDate(null)}
             onOpenStepper={() => handleSelectTab("stepper")}
             onUpdateProfile={handleUpdateActiveProfile}
@@ -360,8 +437,10 @@ export function App() {
 
         {activeTab === "stepper" && (
           <StepperPage
+            key={profileId}
             profileCfg={profileCfg}
             profileState={profileState}
+            soundEnabled={appState.soundEnabled}
             onUpdateProfile={handleUpdateActiveProfile}
             onToast={showToast}
           />
@@ -369,6 +448,7 @@ export function App() {
 
         {activeTab === "calendar" && (
           <CalendarPage
+            key={profileId}
             profileCfg={profileCfg}
             profileState={profileState}
             onLogWorkoutForDate={handleLogWorkoutForDate}
@@ -377,8 +457,9 @@ export function App() {
           />
         )}
 
-        {activeTab === "body" && (
+        {activeTab === "progress" && (
           <MeasurementsPage
+            key={profileId}
             profileCfg={profileCfg}
             profileState={profileState}
             onUpdateProfile={handleUpdateActiveProfile}
@@ -388,22 +469,13 @@ export function App() {
 
         {activeTab === "coach" && (
           <AiCoachPage
-            profileCfg={profileCfg}
-            profileState={profileState}
-            onUpdateProfile={handleUpdateActiveProfile}
-            onToast={showToast}
-          />
-        )}
-
-        {activeTab === "guide" && (
-          <GuidePage
-            appState={appState}
+            key={profileId}
             profileCfg={profileCfg}
             profileState={profileState}
             isOnline={isOnline}
-            swStatus={swStatus}
-            onWarmCache={handleWarmCache}
-            onImportState={handleImportState}
+            beginnerMode={appState.beginnerMode}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onUpdateProfile={handleUpdateActiveProfile}
             onToast={showToast}
           />
         )}
@@ -411,38 +483,50 @@ export function App() {
 
       <RestTimerBar
         timer={restTimer}
+        soundEnabled={appState.soundEnabled}
         onAdjust={handleAdjustTimer}
         onStop={handleStopTimer}
       />
 
       <nav className="bottom-nav" aria-label="Навигация">
-        {(
-          [
-            ["workouts", "🏋️", "Зал"],
-            ["stepper", "🪜", "Степпер"],
-            ["calendar", "📅", "Календ."],
-            ["body", "📊", "Замеры"],
-            ["coach", "🤖", "ИИ-Коуч"],
-            ["guide", "📖", "Гид"],
-          ] as Array<[TabId, string, string]>
-        ).map(([tab, icon, label]) => (
-          <button
-            key={tab}
-            type="button"
-            className={`nav-item ${activeTab === tab ? "active" : ""}`}
-            aria-current={activeTab === tab ? "page" : undefined}
-            onClick={() => handleSelectTab(tab)}
-          >
-            <span className="nav-ico" aria-hidden="true">
-              {icon}
-              {tab === "stepper" && activeStepper?.status === "running" && (
-                <span className="nav-live-dot" />
-              )}
-            </span>
-            <span className="nav-lbl">{label}</span>
-          </button>
-        ))}
+        {NAV_TABS.map(({ id, label, Icon }) => {
+          const isActive = activeTab === id
+          return (
+            <button
+              key={id}
+              type="button"
+              className={`nav-item ${isActive ? "active" : ""}`}
+              aria-current={isActive ? "page" : undefined}
+              onClick={() => handleSelectTab(id)}
+            >
+              <span className="nav-ico" aria-hidden="true">
+                <Icon size={20} />
+                {id === "stepper" && activeStepper?.status === "running" && (
+                  <span className="nav-live-dot" />
+                )}
+              </span>
+              <span className="nav-lbl">{label}</span>
+            </button>
+          )
+        })}
       </nav>
+
+      <SettingsModal
+        open={settingsOpen}
+        appState={appState}
+        isOnline={isOnline}
+        swStatus={swStatus}
+        onClose={() => setSettingsOpen(false)}
+        onSwitchProfile={handleSwitchProfile}
+        onToggleTheme={handleToggleTheme}
+        onSetAccentPreset={handleSetAccentPreset}
+        onSetBeginnerMode={handleSetBeginnerMode}
+        onSetSoundEnabled={handleSetSoundEnabled}
+        onUpdateStepperGoal={handleUpdateStepperGoal}
+        onWarmCache={handleWarmCache}
+        onImportState={handleImportState}
+        onToast={showToast}
+      />
 
       <div className={`toast ${toastMsg ? "show" : ""}`} role="status" aria-live="polite">
         {toastMsg ?? ""}

@@ -1,4 +1,21 @@
 import { useMemo, useState } from "react"
+import {
+  IconActivity,
+  IconCalendar,
+  IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconDumbbell,
+  IconEdit,
+  IconFlame,
+  IconFootprints,
+  IconRuler,
+  IconShield,
+  IconStepper,
+  IconTrash,
+  IconTrophy,
+} from "../components/Icons"
 import { NumericInput } from "../components/NumericInput"
 import { todayIsoDate } from "../db/storage"
 import {
@@ -344,7 +361,7 @@ export function CalendarPage(props: CalendarPageProps) {
             onClick={() => shiftMonth(-1)}
             aria-label="Предыдущий месяц"
           >
-            ←
+            <IconChevronLeft size={18} />
           </button>
           <div className="cal-month-title">
             {MONTH_NAMES_RU[viewMonth]} {viewYear}
@@ -355,7 +372,7 @@ export function CalendarPage(props: CalendarPageProps) {
             onClick={() => shiftMonth(1)}
             aria-label="Следующий месяц"
           >
-            →
+            <IconChevronRight size={18} />
           </button>
         </div>
 
@@ -382,6 +399,8 @@ export function CalendarPage(props: CalendarPageProps) {
             const hasPosture = acts.some((a) => a.type === "posture")
             const hasSteps = acts.some((a) => a.type === "steps")
             const hasCardio = acts.some((a) => a.type === "cardio")
+            const hasAnyDot =
+              hasStepper || hasGroup || hasPosture || hasSteps || hasCardio || hasMeasure
 
             return (
               <button
@@ -397,39 +416,115 @@ export function CalendarPage(props: CalendarPageProps) {
                       {w.day}
                     </span>
                   ))}
-                  {hasStepper && <span className="cal-ico" title="Степпер">🪜</span>}
-                  {hasGroup && <span className="cal-ico" title="Групповая">💃</span>}
-                  {hasPosture && <span className="cal-ico" title="Осанка">🧘</span>}
-                  {hasSteps && <span className="cal-ico" title="Шаги">👟</span>}
-                  {hasCardio && <span className="cal-ico" title="Кардио">🏃</span>}
-                  {hasMeasure && <span className="cal-ico" title="Замер">📏</span>}
+                  {hasAnyDot && (
+                    <span className="cal-dot-row">
+                      {hasStepper && (
+                        <span className="cal-dot dot-stepper" title="Степпер" />
+                      )}
+                      {hasGroup && (
+                        <span className="cal-dot dot-group" title="Групповая" />
+                      )}
+                      {hasPosture && (
+                        <span className="cal-dot dot-posture" title="Осанка" />
+                      )}
+                      {hasSteps && (
+                        <span className="cal-dot dot-steps" title="Шаги" />
+                      )}
+                      {hasCardio && (
+                        <span className="cal-dot dot-cardio" title="Кардио" />
+                      )}
+                      {hasMeasure && (
+                        <span className="cal-dot dot-measure" title="Замер" />
+                      )}
+                    </span>
+                  )}
                 </div>
               </button>
             )
           })}
+        </div>
+
+        {/* Compact Color Legend */}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "6px 10px",
+            marginTop: 10,
+            paddingTop: 9,
+            borderTop: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-day-tag day-A">A</span>
+            <span>Силовая</span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-dot dot-stepper" />
+            <span>Степпер</span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-dot dot-group" />
+            <span>Групповая</span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-dot dot-posture" />
+            <span>Осанка</span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-dot dot-steps" />
+            <span className="cal-dot dot-cardio" />
+            <span>Шаги / Кардио</span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span className="cal-dot dot-measure" />
+            <span>Замер</span>
+          </span>
         </div>
       </div>
 
       {/* Selected Day Detail Panel */}
       <div className="card">
         <div className="card-title">
-          <span>📅 {selectedDate}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconCalendar size={16} />
+            <span>{selectedDate}</span>
+          </span>
           {selectedDate === today && <span className="pill pill-hi">Сегодня</span>}
         </div>
-        <div className="card-sub">Быстро добавить тренировку или активность за выбранную дату:</div>
+        <div className="card-sub">
+          Быстро добавить тренировку или активность за выбранную дату:
+        </div>
 
         <button
           type="button"
           className="btn-primary backfill-workout-btn"
           onClick={() => props.onLogWorkoutForDate(selectedDate)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 7,
+          }}
         >
-          🏋️ Записать силовую за {selectedDate}
+          <IconDumbbell size={16} />
+          <span>Записать силовую за {selectedDate}</span>
         </button>
 
         <div className="quick-act-grid">
           <button
             type="button"
             className="quick-act-btn stepper-cal-btn"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 7,
+            }}
             onClick={() =>
               addQuickActivity("stepper", "Степпер (средний темп)", {
                 durationMin: ps.stepperGoalMin,
@@ -442,11 +537,13 @@ export function CalendarPage(props: CalendarPageProps) {
               })
             }
           >
-            🪜 + Степпер ({ps.stepperGoalMin} мин)
+            <IconStepper size={15} />
+            <span>+ Степпер ({ps.stepperGoalMin} мин)</span>
           </button>
           <button
             type="button"
             className="quick-act-btn"
+            style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
             onClick={() =>
               addQuickActivity("group_class", "Групповая тренировка", {
                 durationMin: 50,
@@ -454,27 +551,33 @@ export function CalendarPage(props: CalendarPageProps) {
               })
             }
           >
-            💃 + Групповая (50 мин)
+            <IconActivity size={15} />
+            <span>+ Групповая (50 мин)</span>
           </button>
           <button
             type="button"
             className="quick-act-btn"
+            style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
             onClick={() =>
               addQuickActivity("posture", "Утренняя осанка", { durationMin: 15 })
             }
           >
-            🧘 + Утренняя осанка
+            <IconShield size={15} />
+            <span>+ Утренняя осанка</span>
           </button>
           <button
             type="button"
             className="quick-act-btn"
+            style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
             onClick={() => setStepsInputOpen((v) => !v)}
           >
-            👟 + Шаги
+            <IconFootprints size={15} />
+            <span>+ Шаги</span>
           </button>
           <button
             type="button"
             className="quick-act-btn"
+            style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
             onClick={() =>
               addQuickActivity("cardio", "Кардио / ходьба в горку", {
                 durationMin: 20,
@@ -482,7 +585,8 @@ export function CalendarPage(props: CalendarPageProps) {
               })
             }
           >
-            🏃 + Кардио (20 мин)
+            <IconFlame size={15} />
+            <span>+ Кардио (20 мин)</span>
           </button>
         </div>
 
@@ -542,15 +646,28 @@ export function CalendarPage(props: CalendarPageProps) {
                             ? setEditingWorkoutId(null)
                             : handleStartEditWorkout(w)
                         }
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                       >
-                        {isEditing ? "Готово" : "✎ Изм."}
+                        {isEditing ? (
+                          <>
+                            <IconCheck size={13} />
+                            <span>Готово</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconEdit size={13} />
+                            <span>Изм.</span>
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
                         className="btn-inline danger"
                         onClick={() => setConfirmDeleteId(w.id)}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                       >
-                        Удалить
+                        <IconTrash size={13} />
+                        <span>Удалить</span>
                       </button>
                     </div>
                   </div>
@@ -558,8 +675,13 @@ export function CalendarPage(props: CalendarPageProps) {
                   {w.prs.length > 0 && (
                     <div className="logged-prs">
                       {w.prs.map((pr, i) => (
-                        <span key={i} className="pill pill-ok">
-                          🏆 {pr}
+                        <span
+                          key={i}
+                          className="pill pill-ok"
+                          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                        >
+                          <IconTrophy size={12} />
+                          <span>{pr}</span>
                         </span>
                       ))}
                     </div>
@@ -703,9 +825,15 @@ export function CalendarPage(props: CalendarPageProps) {
                   <button
                     type="button"
                     className="btn-inline danger"
+                    aria-label="Удалить активность"
                     onClick={() => handleDeleteActivity(act.id)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
                   >
-                    ✕
+                    <IconClose size={14} />
                   </button>
                 </div>
               ))}
@@ -716,7 +844,13 @@ export function CalendarPage(props: CalendarPageProps) {
         {/* Day measurement */}
         {dayMeasurement && (
           <div className="day-detail-section">
-            <div className="detail-block-title">📏 Замер за этот день</div>
+            <div
+              className="detail-block-title"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <IconRuler size={14} />
+              <span>Замер за этот день</span>
+            </div>
             <div className="act-item">
               <div>
                 <strong>Вес: {dayMeasurement.values.weight} кг</strong>
@@ -731,9 +865,18 @@ export function CalendarPage(props: CalendarPageProps) {
         )}
 
         {dayWorkouts.length === 0 && dayActivities.length === 0 && !dayMeasurement && (
-          <div className="empty-day-hint">
-            За {selectedDate} записей пока нет. Сохраните тренировку во вкладке «Тренировки» или
-            отметьте активность кнопками выше.
+          <div className="empty-art-card">
+            <img
+              src="./art/empty-rest.webp"
+              alt=""
+              className="empty-art-img"
+              aria-hidden="true"
+            />
+            <strong>День восстановления</strong>
+            <p>
+              За {selectedDate} записей пока нет. Сохраните тренировку в разделе
+              «Зал» или добавьте активность кнопками выше.
+            </p>
           </div>
         )}
       </div>

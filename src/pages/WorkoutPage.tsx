@@ -1,8 +1,35 @@
 import { useEffect, useMemo, useState } from "react"
 import { ExerciseDetailModal } from "../components/ExerciseDetailModal"
 import { ExercisePhotoViewer } from "../components/ExercisePhotoViewer"
+import {
+  IconCalendar,
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconClock,
+  IconClose,
+  IconCoach,
+  IconEdit,
+  IconFlame,
+  IconLightbulb,
+  IconMinus,
+  IconPause,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSliders,
+  IconSparkles,
+  IconStepper,
+  IconSwap,
+  IconTrophy,
+} from "../components/Icons"
 import { NumericInput } from "../components/NumericInput"
 import { SwapExerciseSheet } from "../components/SwapExerciseSheet"
+import {
+  DIFFICULTY_META,
+  EQUIPMENT_LABELS_RU,
+  getExerciseGuide,
+} from "../data/exercise-guides"
 import { getExerciseMedia } from "../data/exercise-media"
 import { getResolvedExercise, getSlotOptions } from "../data/profiles"
 import { todayIsoDate } from "../db/storage"
@@ -20,6 +47,7 @@ import {
   syncMyWeightsFromLogs,
 } from "../domain/progression"
 import { getDailyStepperSummary } from "../domain/stepper"
+import { buildWarmupPlan } from "../domain/workout-helpers"
 import type {
   ActiveWorkoutDraft,
   ActiveWorkoutExercise,
@@ -34,16 +62,20 @@ import type {
   WorkoutLog,
 } from "../types/models"
 
-interface WorkoutPageProps {
+export interface WorkoutPageProps {
   profileCfg: ProfileConfig
   profileState: ProfileState
   targetWorkoutDate: string | null
+  isOnline: boolean
+  beginnerMode: boolean
   onClearTargetWorkoutDate: () => void
   onOpenStepper: () => void
   onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
   onStartTimer: (seconds: number, label: string) => void
   onToast: (message: string) => void
 }
+
+type UtilityDrawer = "params" | "warmup" | null
 
 function makeSetId(slot: string, index: number): string {
   return `s_${slot}_${index}`
@@ -144,7 +176,16 @@ export function WorkoutPage(props: WorkoutPageProps) {
   const [saveDuration, setSaveDuration] = useState("55")
   const [saveNote, setSaveNote] = useState("")
   const [confirmAction, setConfirmAction] = useState<"draft" | "plan" | null>(null)
+  const [openDrawer, setOpenDrawer] = useState<UtilityDrawer>(null)
+  const [checkedWarmups, setCheckedWarmups] = useState<Record<string, boolean>>({})
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({})
   const [nowTick, setNowTick] = useState(Date.now())
+
+  useEffect(() => {
+    setCheckedWarmups({})
+    setOpenNotes({})
+    setConfirmAction(null)
+  }, [cfg.id, ps.day])
 
   const draft = useMemo(
     () => buildDraftForDay(cfg, ps, ps.day),
@@ -163,6 +204,11 @@ export function WorkoutPage(props: WorkoutPageProps) {
     () => calculateTonnage(draft.exercises),
     [draft.exercises],
   )
+
+  const progressPct =
+    totalSetsCount > 0
+      ? Math.min(100, Math.round((completedSetsCount / totalSetsCount) * 100))
+      : 0
 
   const hasLiveSession = Boolean(ps.activeDrafts[ps.day]) && completedSetsCount > 0
 
@@ -206,6 +252,31 @@ export function WorkoutPage(props: WorkoutPageProps) {
     }
     return Object.entries(counts)
   }, [cfg, ps])
+
+  const firstSlot = cfg.daySlots[ps.day][0]
+  const firstResolvedEx = useMemo(
+    () => getResolvedExercise(cfg, ps, firstSlot),
+    [cfg, ps, firstSlot],
+  )
+  const firstTargetWeightKg = useMemo(() => {
+    const firstDraftEx = draft.exercises[0]
+    const draftWeight = firstDraftEx?.sets.find(
+      (s) => s.weightKg !== null && s.weightKg > 0,
+    )?.weightKg
+    if (draftWeight !== undefined && draftWeight !== null) return draftWeight
+    const savedW = parseOptionalNumber(ps.myWeights[firstResolvedEx.id] ?? "")
+    if (savedW !== null && savedW > 0) return savedW
+    return firstResolvedEx.w ? firstResolvedEx.w[ps.level][0] : null
+  }, [draft.exercises, ps.myWeights, ps.level, firstResolvedEx])
+
+  const warmupSteps = useMemo(
+    () => buildWarmupPlan(ps.day, firstResolvedEx, firstTargetWeightKg),
+    [ps.day, firstResolvedEx, firstTargetWeightKg],
+  )
+  const checkedWarmupCount = useMemo(
+    () => warmupSteps.filter((step) => checkedWarmups[step.id]).length,
+    [warmupSteps, checkedWarmups],
+  )
 
   const mutateDraft = (updater: (cur: ActiveWorkoutDraft) => ActiveWorkoutDraft) => {
     props.onUpdateProfile((prev) => {
@@ -372,7 +443,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
   const handleOpenSaveModal = () => {
     if (completedSetsCount === 0) {
-      props.onToast("Отметь хотя бы один выполненный подход (✓)")
+      props.onToast("Отметь хотя бы один выполненный подход")
       return
     }
     setSaveDate(props.targetWorkoutDate ?? todayIsoDate())
@@ -436,7 +507,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
     props.onClearTargetWorkoutDate()
     props.onToast(
       prs.length > 0
-        ? `Тренировка сохранена! 🏆 Новых PR: ${prs.length}`
+        ? `Тренировка сохранена! Новых PR: ${prs.length}`
         : `Тренировка дня ${ps.day} сохранена в календарь`,
     )
   }
@@ -587,9 +658,12 @@ export function WorkoutPage(props: WorkoutPageProps) {
     props.onToast(override ? "Параметры упражнения сохранены" : "Сброшено к базовым параметрам")
   }
 
-  const detailResolved = detailSlot ? getResolvedExercise(cfg, ps, detailSlot) : null
-  const detailBase = detailSlot
-    ? getSlotOptions(cfg, ps, detailSlot).find((o) => o.id === detailResolved?.id) ?? null
+  const validDetailSlot = detailSlot && cfg.pools[detailSlot] ? detailSlot : null
+  const detailResolved = validDetailSlot
+    ? getResolvedExercise(cfg, ps, validDetailSlot)
+    : null
+  const detailBase = validDetailSlot
+    ? getSlotOptions(cfg, ps, validDetailSlot).find((o) => o.id === detailResolved?.id) ?? null
     : null
 
   const levelLabel =
@@ -604,6 +678,43 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
   return (
     <section className="page active">
+      {/* Hero Workout Header */}
+      <div className="page-hero">
+        <img
+          src="./art/hero-workout.webp"
+          alt=""
+          className="page-hero-bg"
+          aria-hidden="true"
+        />
+        <div className="page-hero-scrim" aria-hidden="true" />
+        <div className="page-hero-content">
+          <div className="page-hero-kicker">
+            {hasLiveSession
+              ? `Тренировка идёт · ${elapsedMin} мин`
+              : `День ${ps.day} · Программа Full Body`}
+          </div>
+          <h2 className="page-hero-title">{cfg.dayLabels[ps.day]}</h2>
+          <div className="page-hero-sub">
+            Подходов: {completedSetsCount} / {totalSetsCount}
+            {currentTonnage > 0 ? ` · Тоннаж ${Math.round(currentTonnage)} кг` : ""}
+          </div>
+          <div className="page-hero-bar">
+            <div className="page-hero-bar-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+          <div className="page-hero-footer">
+            <button
+              type="button"
+              className="btn-primary btn-compact"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              onClick={handleOpenSaveModal}
+            >
+              <IconCheck size={14} />
+              <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Day switcher */}
       <div className="day-bar">
         {(["A", "B", "C"] as DayKey[]).map((day) => {
@@ -627,55 +738,165 @@ export function WorkoutPage(props: WorkoutPageProps) {
         })}
       </div>
 
+      {/* Target backdate banner */}
       {props.targetWorkoutDate && props.targetWorkoutDate !== todayIsoDate() && (
         <div className="target-date-banner">
-          <span>📅 Запись за {props.targetWorkoutDate}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <IconCalendar size={14} />
+            <span>Запись за {props.targetWorkoutDate}</span>
+          </span>
           <button
             type="button"
             className="btn-inline"
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
             onClick={props.onClearTargetWorkoutDate}
           >
-            × Сегодня
+            <IconClose size={13} />
+            <span>Сегодня</span>
           </button>
         </div>
       )}
 
-      {/* Meta strip */}
-      <div className="meta-strip">
-        <div className="meta-top">
-          <div className="level-group" role="group" aria-label="Ориентир весов">
-            {(
-              [
-                ["start", "Старт"],
-                ["mid", "3–6 мес"],
-                ["goal", "Цель"],
-              ] as Array<[LevelKey, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`level-btn ${ps.level === key ? "active" : ""}`}
-                onClick={() => handleSetLevel(key)}
-              >
-                {label}
-              </button>
+      {/* Compact Utility Row */}
+      <div className="utility-row">
+        <button
+          type="button"
+          className={`utility-pill ${openDrawer === "params" ? "open" : ""}`}
+          aria-expanded={openDrawer === "params"}
+          onClick={() => setOpenDrawer((cur) => (cur === "params" ? null : "params"))}
+        >
+          <IconSliders size={14} />
+          <span>Параметры · {levelLabel}</span>
+          <IconChevronDown size={14} />
+        </button>
+        <button
+          type="button"
+          className={`utility-pill ${openDrawer === "warmup" ? "open" : ""}`}
+          aria-expanded={openDrawer === "warmup"}
+          onClick={() => setOpenDrawer((cur) => (cur === "warmup" ? null : "warmup"))}
+        >
+          <IconFlame size={14} />
+          <span>
+            Разминка · {checkedWarmupCount}/{warmupSteps.length}
+          </span>
+          <IconChevronDown size={14} />
+        </button>
+      </div>
+
+      {openDrawer === "params" && (
+        <div className="drawer-panel">
+          <div className="meta-top" style={{ marginBottom: 9 }}>
+            <div className="level-group" role="group" aria-label="Ориентир весов">
+              {(
+                [
+                  ["start", "Старт"],
+                  ["mid", "3–6 мес"],
+                  ["goal", "Цель"],
+                ] as Array<[LevelKey, string]>
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`level-btn ${ps.level === key ? "active" : ""}`}
+                  onClick={() => handleSetLevel(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="progress-line">
+              <span>Подходы:</span>
+              <span className="progress-pill">
+                {completedSetsCount} / {totalSetsCount}
+              </span>
+            </div>
+          </div>
+          <div className="vol-chips" style={{ marginBottom: 9 }}>
+            {weeklyVolume.map(([group, count]) => (
+              <span key={group} className="vol-chip">
+                {group}: <strong>{count}</strong> подх/нед
+              </span>
             ))}
           </div>
-          <div className="progress-line">
-            <span>Подходы:</span>
-            <span className="progress-pill">
-              {completedSetsCount} / {totalSetsCount}
-            </span>
+          <input
+            type="text"
+            className="session-note-input"
+            placeholder="Заметка к тренировке (самочувствие, сон, зал)..."
+            value={draft.note}
+            onChange={(ev) =>
+              mutateDraft((cur) => ({ ...cur, note: ev.target.value }))
+            }
+          />
+        </div>
+      )}
+
+      {openDrawer === "warmup" && (
+        <div className="drawer-panel">
+          <div className="detail-block-head" style={{ marginBottom: 8 }}>
+            <div className="detail-block-title" style={{ marginBottom: 0 }}>
+              Разминка перед Днём {ps.day}
+            </div>
+            {checkedWarmupCount > 0 && (
+              <button
+                type="button"
+                className="btn-inline muted"
+                onClick={() => setCheckedWarmups({})}
+              >
+                Сбросить
+              </button>
+            )}
+          </div>
+          <div className="warmup-list">
+            {warmupSteps.map((step) => {
+              const done = Boolean(checkedWarmups[step.id])
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  className={`warmup-item ${done ? "done" : ""}`}
+                  aria-pressed={done}
+                  onClick={() =>
+                    setCheckedWarmups((prev) => ({
+                      ...prev,
+                      [step.id]: !prev[step.id],
+                    }))
+                  }
+                >
+                  <span className="warmup-check">
+                    {done && <IconCheck size={12} />}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        flexWrap: "wrap",
+                        fontWeight: 700,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span className="warmup-label">{step.label}</span>
+                      {step.category === "ramp" && (
+                        <span className="warmup-ramp-tag">Подводящий</span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: "var(--text-muted)",
+                        marginTop: 2,
+                      }}
+                    >
+                      {step.detail}
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
           </div>
         </div>
-        <div className="vol-chips">
-          {weeklyVolume.map(([group, count]) => (
-            <span key={group} className="vol-chip">
-              {group}: <strong>{count}</strong> подх/нед
-            </span>
-          ))}
-        </div>
-      </div>
+      )}
 
       {/* Daily stepper progress strip */}
       {showStepperStrip && (
@@ -684,22 +905,38 @@ export function WorkoutPage(props: WorkoutPageProps) {
         >
           <div className="workout-stepper-head">
             <span className="workout-stepper-title">
-              🪜 Степпер сегодня:{" "}
+              <IconStepper size={15} />
+              <span>Степпер сегодня:</span>
               <strong>
                 {stepperToday.completedMin} / {ps.stepperGoalMin} мин
               </strong>
               {ps.activeStepper && (
-                <span className="pill pill-ok">
-                  {ps.activeStepper.status === "running" ? "● идёт" : "⏸ пауза"}
+                <span
+                  className="pill pill-ok"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  {ps.activeStepper.status === "running" ? (
+                    <>
+                      <IconPlay size={10} />
+                      <span>идёт</span>
+                    </>
+                  ) : (
+                    <>
+                      <IconPause size={10} />
+                      <span>пауза</span>
+                    </>
+                  )}
                 </span>
               )}
             </span>
             <button
               type="button"
               className="link-btn"
+              style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
               onClick={props.onOpenStepper}
             >
-              Открыть →
+              <span>Открыть</span>
+              <IconChevronRight size={14} />
             </button>
           </div>
           <div className="workout-stepper-track">
@@ -714,7 +951,13 @@ export function WorkoutPage(props: WorkoutPageProps) {
       {/* Weekly focus from AI Coach */}
       {ps.weeklyFocus.length > 0 && (
         <div className="focus-banner">
-          <div className="focus-banner-title">🎯 Фокус от ИИ-тренера</div>
+          <div
+            className="focus-banner-title"
+            style={{ display: "flex", alignItems: "center", gap: 6 }}
+          >
+            <IconSparkles size={15} />
+            <span>Фокус от ИИ-тренера</span>
+          </div>
           <ul>
             {ps.weeklyFocus.map((item, idx) => (
               <li key={idx}>{item}</li>
@@ -723,36 +966,6 @@ export function WorkoutPage(props: WorkoutPageProps) {
         </div>
       )}
 
-      {/* Active session bar */}
-      <div className={`session-banner ${hasLiveSession ? "live" : ""}`}>
-        <div className="session-banner-top">
-          <div className="session-stats">
-            <span className="session-badge">
-              {hasLiveSession ? `● Идёт · ${elapsedMin} мин` : `День ${ps.day} · Готов к старту`}
-            </span>
-            {currentTonnage > 0 && (
-              <span className="session-tonnage">Тоннаж: {Math.round(currentTonnage)} кг</span>
-            )}
-          </div>
-          <button
-            type="button"
-            className="btn-primary btn-compact"
-            onClick={handleOpenSaveModal}
-          >
-            ✅ Сохранить
-          </button>
-        </div>
-        <input
-          type="text"
-          className="session-note-input"
-          placeholder="Заметка к тренировке (самочувствие, сон, зал)..."
-          value={draft.note}
-          onChange={(ev) =>
-            mutateDraft((cur) => ({ ...cur, note: ev.target.value }))
-          }
-        />
-      </div>
-
       {/* Exercise cards */}
       <div className="ex-list">
         {draft.exercises.map((draftEx, idx) => {
@@ -760,6 +973,8 @@ export function WorkoutPage(props: WorkoutPageProps) {
           const pool = cfg.pools[slot]
           const exDef = getResolvedExercise(cfg, ps, slot)
           const media = getExerciseMedia(exDef.id, ps)
+          const guide = getExerciseGuide(exDef.id, ps)
+          const diffMeta = DIFFICULTY_META[guide.difficulty]
           const prevLog = getPreviousExerciseLog(ps.workoutLogs, exDef.id)
           const prevWorking = prevLog
             ? prevLog.exercise.sets.filter((s) => s.completed && !s.isWarmup)
@@ -780,6 +995,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
           const range = parseRepRange(exDef.reps)
           const doneInEx = draftEx.sets.filter((s) => s.completed).length
           const allDone = doneInEx > 0 && doneInEx === draftEx.sets.length
+          const showNoteInput = Boolean(openNotes[slot]) || Boolean(draftEx.note)
 
           return (
             <article
@@ -792,7 +1008,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                     type="button"
                     className="ex-thumb-btn"
                     onClick={() => setDetailSlot(slot)}
-                    title="Открыть технику, фото и мышцы"
+                    title="Открыть анимацию, технику и мышцы"
                   >
                     <ExercisePhotoViewer
                       dbId={media?.dbId ?? ""}
@@ -811,6 +1027,18 @@ export function WorkoutPage(props: WorkoutPageProps) {
                       {exDef.name}
                     </button>
                     <div className="ex-badges-row">
+                      <span className={`diff-badge diff-${guide.difficulty}`}>
+                        <span className="diff-bars" aria-hidden="true">
+                          {([1, 2, 3] as const).map((lvl) => (
+                            <span
+                              key={lvl}
+                              className={`diff-bar ${lvl <= diffMeta.level ? "on" : ""}`}
+                            />
+                          ))}
+                        </span>
+                        {diffMeta.label}
+                      </span>
+                      <span className="meta-chip">{EQUIPMENT_LABELS_RU[guide.equipment]}</span>
                       <span
                         className={`pill ${progression.kind === "upgrade" ? "pill-ok" : "pill-muted"}`}
                         title={progression.detail}
@@ -818,8 +1046,13 @@ export function WorkoutPage(props: WorkoutPageProps) {
                         {progression.badge}
                       </span>
                       {exDef.coachNote && (
-                        <span className="pill pill-hi" title={exDef.coachNote}>
-                          🤖 Заметка ИИ
+                        <span
+                          className="pill pill-hi"
+                          title={exDef.coachNote}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                        >
+                          <IconCoach size={11} />
+                          <span>Заметка ИИ</span>
                         </span>
                       )}
                     </div>
@@ -828,9 +1061,11 @@ export function WorkoutPage(props: WorkoutPageProps) {
                 <button
                   type="button"
                   className="swap-btn"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
                   onClick={() => setSwapSlot(slot)}
                 >
-                  ⇄ Заменить
+                  <IconSwap size={14} />
+                  <span>Заменить</span>
                 </button>
               </div>
 
@@ -840,41 +1075,37 @@ export function WorkoutPage(props: WorkoutPageProps) {
                 </div>
               )}
 
-              {/* Compact params strip */}
-              <div className="params-grid">
-                <div className="param-box">
-                  <span className="param-k">Подходы</span>
-                  <span className="param-v">{exDef.sets}</span>
+              {props.beginnerMode && guide.difficulty === "advanced" && (
+                <div className="ex-beginner-alert">
+                  <IconLightbulb size={15} />
+                  <span>Сложная техника — можно заменить на более простой вариант</span>
+                  <button
+                    type="button"
+                    className="btn-inline"
+                    onClick={() => setSwapSlot(slot)}
+                  >
+                    Подобрать проще
+                  </button>
                 </div>
-                <div className="param-box">
-                  <span className="param-k">Повторы</span>
-                  <span className="param-v">{exDef.reps}</span>
-                </div>
-                <button
-                  type="button"
-                  className="param-box clickable"
-                  onClick={() => props.onStartTimer(exDef.rest, exDef.name)}
-                >
-                  <span className="param-k">Отдых ⏱</span>
-                  <span className="param-v">{formatRest(exDef.rest)}</span>
-                </button>
-                <div className="param-box">
-                  <span className="param-k">RIR</span>
-                  <span className="param-v">{exDef.rir}</span>
-                </div>
-              </div>
+              )}
 
-              <div className="guide-strip">
-                <span>
-                  Ориентир ({levelLabel}): <strong>{guideW}</strong>
+              {/* Single scannable prescription strip */}
+              <div className="ex-meta-strip">
+                <span className="ex-meta-text">
+                  <strong>
+                    {exDef.sets} × {exDef.reps}
+                  </strong>{" "}
+                  · RIR {exDef.rir} · Ориентир: <strong>{guideW}</strong>
                   {exDef.unit && !guideW.includes(exDef.unit) ? ` (${exDef.unit})` : ""}
                 </span>
                 <button
                   type="button"
-                  className="link-btn"
-                  onClick={() => setDetailSlot(slot)}
+                  className="ex-rest-chip"
+                  onClick={() => props.onStartTimer(exDef.rest, exDef.name)}
+                  title="Запустить таймер отдыха"
                 >
-                  Фото и мышцы →
+                  <IconClock size={13} />
+                  <span>{formatRest(exDef.rest)}</span>
                 </button>
               </div>
 
@@ -886,7 +1117,12 @@ export function WorkoutPage(props: WorkoutPageProps) {
                   <span>Вес</span>
                   <span>Повт.</span>
                   <span>RIR</span>
-                  <span>✓</span>
+                  <span
+                    aria-label="Выполнено"
+                    style={{ display: "inline-flex", justifyContent: "center" }}
+                  >
+                    <IconCheck size={12} />
+                  </span>
                 </div>
                 {draftEx.sets.map((set, setIdx) => {
                   const prevSet = prevWorking[setIdx] ?? prevWorking[prevWorking.length - 1]
@@ -927,7 +1163,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                             )
                           }
                         >
-                          −
+                          <IconMinus size={12} />
                         </button>
                         <NumericInput
                           allowDecimal
@@ -952,7 +1188,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                             )
                           }
                         >
-                          +
+                          <IconPlus size={12} />
                         </button>
                       </div>
                       <NumericInput
@@ -984,7 +1220,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
                           handleToggleSetDone(slot, setIdx, exDef, prevSet)
                         }
                       >
-                        ✓
+                        <IconCheck size={15} />
                       </button>
                     </div>
                   )
@@ -996,36 +1232,58 @@ export function WorkoutPage(props: WorkoutPageProps) {
                   <button
                     type="button"
                     className="btn-inline"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                     onClick={() => handleAddSet(slot)}
                   >
-                    + Подход
+                    <IconPlus size={12} />
+                    <span>Подход</span>
                   </button>
                   {draftEx.sets.length > 1 && (
                     <button
                       type="button"
                       className="btn-inline muted"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                       onClick={() => handleRemoveSet(slot)}
                     >
-                      − Убрать
+                      <IconMinus size={12} />
+                      <span>Убрать</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className={`btn-inline ${showNoteInput ? "" : "muted"}`}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                    onClick={() =>
+                      setOpenNotes((prev) => ({
+                        ...prev,
+                        [slot]: !prev[slot],
+                      }))
+                    }
+                  >
+                    <IconEdit size={12} />
+                    <span>Заметка</span>
+                  </button>
                 </div>
                 <button
                   type="button"
-                  className="timer-trigger"
-                  onClick={() => props.onStartTimer(exDef.rest, exDef.name)}
+                  className="link-btn"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  onClick={() => setDetailSlot(slot)}
                 >
-                  ⏱ {formatRest(exDef.rest)}
+                  <IconPlay size={12} />
+                  <span>Анимация и техника</span>
                 </button>
               </div>
 
-              <input
-                type="text"
-                className="ex-note-input"
-                placeholder="Заметка по упражнению..."
-                value={draftEx.note ?? ""}
-                onChange={(ev) => handleExerciseNote(slot, ev.target.value)}
-              />
+              {showNoteInput && (
+                <input
+                  type="text"
+                  className="ex-note-input"
+                  placeholder="Заметка по упражнению..."
+                  value={draftEx.note ?? ""}
+                  onChange={(ev) => handleExerciseNote(slot, ev.target.value)}
+                />
+              )}
 
               <div className="ex-cue">
                 <strong>Техника:</strong> {exDef.cue}
@@ -1040,17 +1298,24 @@ export function WorkoutPage(props: WorkoutPageProps) {
         <button
           type="button"
           className="btn-primary btn-large"
+          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7 }}
           onClick={handleOpenSaveModal}
         >
-          ✅ Сохранить тренировку в календарь ({completedSetsCount} подх. · {Math.round(currentTonnage)} кг)
+          <IconCheck size={16} />
+          <span>
+            Сохранить тренировку в календарь ({completedSetsCount} подх. ·{" "}
+            {Math.round(currentTonnage)} кг)
+          </span>
         </button>
         <div className="day-footer-actions">
           <button
             type="button"
             className="btn-secondary"
+            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
             onClick={() => setConfirmAction("draft")}
           >
-            ↺ Сбросить черновик
+            <IconRefresh size={14} />
+            <span>Сбросить черновик</span>
           </button>
           <button
             type="button"
@@ -1119,10 +1384,11 @@ export function WorkoutPage(props: WorkoutPageProps) {
               <button
                 type="button"
                 className="close-btn"
+                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
                 aria-label="Закрыть"
                 onClick={() => setSaveModalOpen(false)}
               >
-                ✕
+                <IconClose size={16} />
               </button>
             </div>
 
@@ -1143,7 +1409,21 @@ export function WorkoutPage(props: WorkoutPageProps) {
 
             {previewPRs.length > 0 && (
               <div className="pr-box">
-                <div className="pr-box-title">🏆 Новые личные рекорды</div>
+                <div
+                  className="pr-box-title"
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <img
+                    src="./art/badge-trophy.webp"
+                    alt=""
+                    width={28}
+                    height={28}
+                    style={{ borderRadius: 7, objectFit: "cover", flexShrink: 0 }}
+                    aria-hidden="true"
+                  />
+                  <IconTrophy size={15} />
+                  <span>Новые личные рекорды</span>
+                </div>
                 <ul>
                   {previewPRs.map((pr, idx) => (
                     <li key={idx}>{pr}</li>
@@ -1190,9 +1470,11 @@ export function WorkoutPage(props: WorkoutPageProps) {
               <button
                 type="button"
                 className="btn-primary"
+                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
                 onClick={handleConfirmSaveWorkout}
               >
-                Подтвердить и сохранить
+                <IconCheck size={15} />
+                <span>Подтвердить и сохранить</span>
               </button>
               <button
                 type="button"
@@ -1207,12 +1489,14 @@ export function WorkoutPage(props: WorkoutPageProps) {
       )}
 
       <ExerciseDetailModal
-        open={detailSlot !== null}
+        open={validDetailSlot !== null}
         profileId={cfg.id}
         profileState={ps}
-        slotMuscle={detailSlot ? cfg.pools[detailSlot].muscle : ""}
+        slotMuscle={validDetailSlot ? cfg.pools[validDetailSlot].muscle : ""}
         exercise={detailResolved}
         baseExercise={detailBase}
+        isOnline={props.isOnline}
+        beginnerMode={props.beginnerMode}
         onClose={() => setDetailSlot(null)}
         onSaveOverride={handleSaveOverride}
       />
@@ -1221,6 +1505,7 @@ export function WorkoutPage(props: WorkoutPageProps) {
         slot={swapSlot}
         profileCfg={cfg}
         profileState={ps}
+        beginnerMode={props.beginnerMode}
         onClose={() => setSwapSlot(null)}
         onSelect={handleChooseSwap}
         onAddCustom={handleAddCustomExercise}

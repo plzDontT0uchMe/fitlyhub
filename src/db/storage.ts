@@ -1,5 +1,6 @@
 import { PROFILES, getDefaultSelectionsFor } from "../data/profiles"
 import type {
+  AccentPreset,
   ActiveStepperSession,
   ActiveWorkoutDraft,
   ActiveWorkoutExercise,
@@ -89,6 +90,9 @@ export function createDefaultAppState(initialProfile: ProfileId = "dima"): AppSt
   return {
     version: 3,
     theme: "dark",
+    accentPreset: "auto",
+    beginnerMode: false,
+    soundEnabled: true,
     activeProfile: initialProfile,
     profiles: {
       dima: createDefaultProfileState("dima"),
@@ -109,6 +113,19 @@ function parseProfileId(value: unknown): ProfileId | null {
 
 function parseTheme(value: unknown): ThemeMode {
   return value === "light" ? "light" : "dark"
+}
+
+export function parseAccentPreset(value: unknown): AccentPreset {
+  if (
+    value === "auto" ||
+    value === "cobalt" ||
+    value === "coral" ||
+    value === "emerald" ||
+    value === "amber"
+  ) {
+    return value
+  }
+  return "auto"
 }
 
 function parseDay(value: unknown): DayKey {
@@ -734,6 +751,9 @@ export function migrateLegacyState(
         return {
           version: 3,
           theme: parseTheme(parsed.theme),
+          accentPreset: parseAccentPreset(parsed.accentPreset),
+          beginnerMode: parsed.beginnerMode === true,
+          soundEnabled: typeof parsed.soundEnabled === "boolean" ? parsed.soundEnabled : true,
           activeProfile: hashProfile ?? activeFromData,
           profiles: {
             dima: sanitizeProfileState("dima", dimaRaw),
@@ -753,6 +773,9 @@ export function migrateLegacyState(
         return {
           version: 3,
           theme: parseTheme(parsed.theme),
+          accentPreset: parseAccentPreset(parsed.accentPreset),
+          beginnerMode: parsed.beginnerMode === true,
+          soundEnabled: typeof parsed.soundEnabled === "boolean" ? parsed.soundEnabled : true,
           activeProfile: hashProfile ?? "dima",
           profiles: {
             dima: sanitizeProfileState("dima", parsed),
@@ -783,6 +806,9 @@ export function sanitizeAppState(
   return {
     version: 3,
     theme: parseTheme(raw.theme),
+    accentPreset: parseAccentPreset(raw.accentPreset),
+    beginnerMode: raw.beginnerMode === true,
+    soundEnabled: typeof raw.soundEnabled === "boolean" ? raw.soundEnabled : true,
     activeProfile: hashProfile ?? activeFromData,
     profiles: {
       dima: sanitizeProfileState("dima", dimaRaw),

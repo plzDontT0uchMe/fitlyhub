@@ -1,14 +1,14 @@
 {
-  "name": "FitlyHub — Тренировки, Степпер и Замеры",
+  "name": "FitlyHub — Персональная фитнес-платформа",
   "short_name": "FitlyHub",
-  "description": "FitlyHub — офлайн-приложение для силовых тренировок, степпера, календаря, замеров и ИИ-тренера",
+  "description": "Персональная офлайн фитнес-платформа: силовые тренировки, ежедневный степпер, календарь, прогресс и ИИ-коуч",
   "lang": "ru",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0d1017",
-  "theme_color": "#0d1017",
+  "background_color": "#0B0E14",
+  "theme_color": "#0B0E14",
   "icons": [
     {
       "src": "./icons/icon-192.png",

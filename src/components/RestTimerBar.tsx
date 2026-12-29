@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { IconClock, IconClose } from "./Icons"
 
 declare global {
   interface Window {
@@ -12,8 +13,9 @@ export interface RestTimerState {
   label: string
 }
 
-interface RestTimerBarProps {
+export interface RestTimerBarProps {
   timer: RestTimerState | null
+  soundEnabled?: boolean
   onAdjust: (deltaSec: number) => void
   onStop: () => void
 }
@@ -113,6 +115,8 @@ function playFinishBeep(): void {
 export function RestTimerBar(props: RestTimerBarProps) {
   const [remainingSec, setRemainingSec] = useState(0)
   const beepedEndRef = useRef<number | null>(null)
+  const soundEnabledRef = useRef(props.soundEnabled !== false)
+  soundEnabledRef.current = props.soundEnabled !== false
 
   useEffect(() => {
     if (!props.timer) {
@@ -129,7 +133,7 @@ export function RestTimerBar(props: RestTimerBarProps) {
       setRemainingSec(clamped)
       if (clamped === 0 && beepedEndRef.current !== activeTimer.endTime) {
         beepedEndRef.current = activeTimer.endTime
-        if (now - activeTimer.endTime < 3000) {
+        if (now - activeTimer.endTime < 3000 && soundEnabledRef.current) {
           playFinishBeep()
         }
       }
@@ -167,7 +171,10 @@ export function RestTimerBar(props: RestTimerBarProps) {
       <div className="timer-content">
         <div className="timer-info">
           <span className="timer-lbl">
-            {done ? "Отдых завершен — можно к подходу!" : `Отдых · ${props.timer.label}`}
+            <IconClock size={13} className="timer-lbl-ico" />
+            <span>
+              {done ? "Отдых завершён — можно к подходу!" : `Отдых · ${props.timer.label}`}
+            </span>
           </span>
           <span className="timer-clock">{clockStr}</span>
         </div>
@@ -180,11 +187,11 @@ export function RestTimerBar(props: RestTimerBarProps) {
           </button>
           <button
             type="button"
-            className="t-btn"
+            className="t-btn t-btn-icon"
             onClick={props.onStop}
             aria-label="Закрыть таймер"
           >
-            ✕
+            <IconClose size={15} />
           </button>
         </div>
       </div>

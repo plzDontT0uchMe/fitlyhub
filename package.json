@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test",
-    "assets": "bun run scripts/fetch-assets.ts"
+    "assets": "bun run scripts/fetch-assets.ts",
+    "animations": "bun run scripts/fetch-animations.ts"
   },
   "dependencies": {
     "react": "19.1.0",

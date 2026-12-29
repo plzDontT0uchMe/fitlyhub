@@ -1,34 +1,78 @@
-import { useEffect, useState } from "react"
-import { getExerciseImageUrl } from "../data/exercise-media"
+import { useEffect, useMemo, useState } from "react"
+import { getExerciseAnimUrl, getExerciseThumbUrl } from "../data/exercise-media"
+import { IconDumbbell, IconPause, IconPlay } from "./Icons"
 
-type ViewerMode = "start" | "peak" | "auto"
-
-interface ExercisePhotoViewerProps {
+export interface ExercisePhotoViewerProps {
   dbId: string
   exerciseName: string
   variant?: "full" | "thumbnail"
+  tempo?: string
+  tempoPhases?: [number, number, number]
+  breathing?: string
+}
+
+interface TempoSegment {
+  key: "ecc" | "pause" | "con"
+  label: string
+  sec: number
+}
+
+function formatPhaseSec(sec: number): string {
+  return Number.isInteger(sec) ? String(sec) : String(sec).replace(".", ",")
+}
+
+function prefersAutoPlay(): boolean {
+  return (
+    typeof window === "undefined" ||
+    !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+  )
 }
 
 export function ExercisePhotoViewer(props: ExercisePhotoViewerProps) {
   const variant = props.variant ?? "full"
-  const [mode, setMode] = useState<ViewerMode>("auto")
-  const [autoFrame, setAutoFrame] = useState<0 | 1>(0)
+  const [playing, setPlaying] = useState(prefersAutoPlay)
   const [failed, setFailed] = useState(false)
+  const [activePhaseIdx, setActivePhaseIdx] = useState(0)
+
+  const ecc = props.tempoPhases?.[0]
+  const pause = props.tempoPhases?.[1]
+  const con = props.tempoPhases?.[2]
+
+  const tempoSegments = useMemo<TempoSegment[]>(() => {
+    if (ecc === undefined || pause === undefined || con === undefined) return []
+    const items: TempoSegment[] = [
+      { key: "ecc", label: `Опускание ${formatPhaseSec(ecc)}с`, sec: Math.max(0.5, ecc) },
+    ]
+    if (pause > 0) {
+      items.push({ key: "pause", label: `Пауза ${formatPhaseSec(pause)}с`, sec: pause })
+    }
+    items.push({
+      key: "con",
+      label: `Подъём ${formatPhaseSec(con)}с`,
+      sec: Math.max(0.5, con),
+    })
+    return items
+  }, [ecc, pause, con])
 
   useEffect(() => {
     setFailed(false)
+    setPlaying(prefersAutoPlay())
+    setActivePhaseIdx(0)
   }, [props.dbId])
 
   useEffect(() => {
-    if (variant !== "full" || mode !== "auto" || !props.dbId) return
-    const timer = window.setInterval(() => {
-      setAutoFrame((prev) => (prev === 0 ? 1 : 0))
-    }, 1100)
-    return () => window.clearInterval(timer)
-  }, [variant, mode, props.dbId])
+    setActivePhaseIdx(0)
+  }, [ecc, pause, con])
 
-  const activeFrame: 0 | 1 =
-    variant === "thumbnail" ? 0 : mode === "start" ? 0 : mode === "peak" ? 1 : autoFrame
+  useEffect(() => {
+    if (variant !== "full" || !playing || tempoSegments.length === 0) return
+    const current = tempoSegments[activePhaseIdx % tempoSegments.length]
+    const durationMs = Math.max(450, Math.round(current.sec * 1000))
+    const timer = window.setTimeout(() => {
+      setActivePhaseIdx((prev) => (prev + 1) % tempoSegments.length)
+    }, durationMs)
+    return () => window.clearTimeout(timer)
+  }, [variant, playing, activePhaseIdx, tempoSegments])
 
   const hasPhoto = props.dbId.length > 0 && !failed
 
@@ -36,25 +80,31 @@ export function ExercisePhotoViewer(props: ExercisePhotoViewerProps) {
     if (!hasPhoto) {
       return (
         <div className="ex-thumb fallback" aria-hidden="true">
-          <svg viewBox="0 0 48 48" width="28" height="28">
-            <rect x="8" y="21" width="32" height="6" rx="3" fill="currentColor" opacity="0.55" />
-            <rect x="11" y="13" width="6" height="22" rx="3" fill="currentColor" />
-            <rect x="31" y="13" width="6" height="22" rx="3" fill="currentColor" />
-          </svg>
+          <IconDumbbell size={24} />
         </div>
       )
     }
     return (
       <div className="ex-thumb">
         <img
-          src={getExerciseImageUrl(props.dbId, 0)}
+          src={getExerciseThumbUrl(props.dbId)}
           alt={props.exerciseName}
           loading="lazy"
           onError={() => setFailed(true)}
         />
+        <span className="ex-thumb-play" aria-hidden="true">
+          <IconPlay size={9} />
+        </span>
       </div>
     )
   }
+
+  const currentIdx = tempoSegments.length > 0 ? activePhaseIdx % tempoSegments.length : 0
+  const tempoText =
+    props.tempo ??
+    (props.tempoPhases
+      ? `${formatPhaseSec(props.tempoPhases[0])}-${formatPhaseSec(props.tempoPhases[1])}-${formatPhaseSec(props.tempoPhases[2])}`
+      : undefined)
 
   return (
     <div className="photo-viewer">
@@ -62,52 +112,58 @@ export function ExercisePhotoViewer(props: ExercisePhotoViewerProps) {
         {hasPhoto ? (
           <>
             <img
-              src={getExerciseImageUrl(props.dbId, activeFrame)}
-              alt={`${props.exerciseName} — ${activeFrame === 0 ? "Старт" : "Пик"}`}
+              src={playing ? getExerciseAnimUrl(props.dbId) : getExerciseThumbUrl(props.dbId)}
+              alt={`${props.exerciseName} — ${playing ? "анимация техники" : "стоп-кадр"}`}
               className="photo-img"
               onError={() => setFailed(true)}
             />
-            <span className="photo-phase-badge">
-              {activeFrame === 0 ? "1 · Старт" : "2 · Пик"}
-            </span>
+            <div className="photo-overlay-top">
+              <span className={`photo-phase-badge ${playing ? "live" : ""}`}>
+                {playing ? "Анимация · Плавно" : "Стоп-кадр"}
+              </span>
+              <button
+                type="button"
+                className="photo-toggle-btn"
+                onClick={() => setPlaying((prev) => !prev)}
+                aria-label={playing ? "Остановить анимацию" : "Запустить анимацию"}
+              >
+                {playing ? <IconPause size={14} /> : <IconPlay size={14} />}
+                <span>{playing ? "Пауза" : "Анимация"}</span>
+              </button>
+            </div>
           </>
         ) : (
           <div className="photo-fallback">
-            <svg viewBox="0 0 96 64" width="76" height="52" aria-hidden="true">
-              <rect x="16" y="28" width="64" height="8" rx="4" fill="currentColor" opacity="0.45" />
-              <rect x="22" y="14" width="10" height="36" rx="4" fill="currentColor" />
-              <rect x="64" y="14" width="10" height="36" rx="4" fill="currentColor" />
-              <rect x="10" y="20" width="8" height="24" rx="3" fill="currentColor" opacity="0.7" />
-              <rect x="78" y="20" width="8" height="24" rx="3" fill="currentColor" opacity="0.7" />
-            </svg>
-            <span>Свое упражнение (без фото)</span>
+            <IconDumbbell size={44} />
+            <span>
+              {props.dbId.length > 0
+                ? "Анимация недоступна офлайн"
+                : "Своё упражнение (без анимации)"}
+            </span>
           </div>
         )}
       </div>
 
-      {hasPhoto && (
-        <div className="photo-controls" role="group" aria-label="Фаза движения">
-          <button
-            type="button"
-            className={`photo-ctrl-btn ${mode === "start" ? "active" : ""}`}
-            onClick={() => setMode("start")}
-          >
-            Старт
-          </button>
-          <button
-            type="button"
-            className={`photo-ctrl-btn ${mode === "peak" ? "active" : ""}`}
-            onClick={() => setMode("peak")}
-          >
-            Пик
-          </button>
-          <button
-            type="button"
-            className={`photo-ctrl-btn ${mode === "auto" ? "active" : ""}`}
-            onClick={() => setMode("auto")}
-          >
-            Авто ↻
-          </button>
+      {tempoSegments.length > 0 && (
+        <div className="tempo-bar-card">
+          <div className="tempo-bar-head">
+            <span className="tempo-label">Темп: {tempoText}</span>
+            <span className="tempo-phase-hint">
+              {playing ? tempoSegments[currentIdx].label : "На паузе"}
+            </span>
+          </div>
+          <div className="tempo-track" role="status" aria-live="off">
+            {tempoSegments.map((seg, idx) => (
+              <div
+                key={seg.key}
+                className={`tempo-seg ${playing && idx === currentIdx ? "active" : ""}`}
+                style={{ flex: seg.sec }}
+              >
+                {seg.label}
+              </div>
+            ))}
+          </div>
+          {props.breathing && <div className="tempo-breath">{props.breathing}</div>}
         </div>
       )}
     </div>

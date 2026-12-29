@@ -1,33 +1,12 @@
-import { mkdirSync, existsSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
 import { EXERCISE_MEDIA } from "../src/data/exercise-media"
 import { PROFILES } from "../src/data/profiles"
-
-const EXERCISES_JSON_URL =
-  "https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/dist/exercises.json"
-const IMAGE_BASE_URL =
-  "https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises"
+import { runFetchAnimations } from "./fetch-animations"
 
 const ROOT_DIR = join(import.meta.dir, "..")
-const EXERCISES_DIR = join(ROOT_DIR, "public", "exercises")
 const ICONS_DIR = join(ROOT_DIR, "public", "icons")
-
-interface RemoteExercise {
-  id: string
-  name: string
-  images?: string[]
-}
-
-function isRemoteExerciseArray(value: unknown): value is RemoteExercise[] {
-  if (!Array.isArray(value)) return false
-  return value.every(
-    (item) =>
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as Record<string, unknown>).id === "string",
-  )
-}
 
 function collectAllExerciseIds(): string[] {
   const ids: string[] = []
@@ -39,67 +18,6 @@ function collectAllExerciseIds(): string[] {
     }
   }
   return ids
-}
-
-async function fetchWithRetry(url: string, attempts = 3): Promise<Response> {
-  let lastError: unknown = null
-  for (let i = 1; i <= attempts; i++) {
-    try {
-      const res = await fetch(url)
-      if (res.ok) return res
-      lastError = new Error(`HTTP ${res.status} for ${url}`)
-    } catch (err) {
-      lastError = err
-    }
-    if (i < attempts) {
-      await Bun.sleep(400 * i)
-    }
-  }
-  throw lastError
-}
-
-function compressWithSips(filePath: string): void {
-  if (process.platform !== "darwin") return
-  const proc = Bun.spawnSync(["/usr/bin/sips", "-Z", "480", "-s", "formatOptions", "72", filePath], {
-    stdout: "ignore",
-    stderr: "pipe",
-  })
-  if (proc.exitCode !== 0) {
-    throw new Error(`sips failed for ${filePath}: ${proc.stderr.toString()}`)
-  }
-}
-
-async function downloadExercisePair(dbId: string, force: boolean): Promise<void> {
-  const targetDir = join(EXERCISES_DIR, dbId)
-  mkdirSync(targetDir, { recursive: true })
-
-  for (const frame of [0, 1] as const) {
-    const outPath = join(targetDir, `${frame}.jpg`)
-    if (!force && existsSync(outPath) && statSync(outPath).size > 1000) {
-      continue
-    }
-    const url = `${IMAGE_BASE_URL}/${dbId}/${frame}.jpg`
-    const res = await fetchWithRetry(url, 3)
-    const buffer = await res.arrayBuffer()
-    await Bun.write(outPath, buffer)
-    compressWithSips(outPath)
-  }
-}
-
-async function runWithConcurrency<T>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  let index = 0
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (index < items.length) {
-      const current = items[index]
-      index += 1
-      await worker(current)
-    }
-  })
-  await Promise.all(runners)
 }
 
 // Pure PNG encoder with 2x supersampled geometric PWA icon renderer
@@ -302,68 +220,10 @@ async function main(): Promise<void> {
   }
   console.log(`Validated ${allExerciseIds.length} profile exercise options against EXERCISE_MEDIA.`)
 
-  // 2. Fetch exercises.json and verify every mapped dbId exists
-  console.log(`Fetching exercise catalog from ${EXERCISES_JSON_URL}...`)
-  const catalogRes = await fetchWithRetry(EXERCISES_JSON_URL, 3)
-  const catalogJson: unknown = await catalogRes.json()
-  if (!isRemoteExerciseArray(catalogJson)) {
-    console.error("Invalid exercises.json payload.")
-    process.exit(1)
-  }
+  // 2. Fetch and encode animated WebP + thumbnail WebP exercise media
+  await runFetchAnimations(force)
 
-  const validIds = new Set(catalogJson.map((item) => item.id))
-  const uniqueDbIds = Array.from(new Set(Object.values(EXERCISE_MEDIA).map((m) => m.dbId))).sort()
-  const invalidDbIds = uniqueDbIds.filter((dbId) => !validIds.has(dbId))
-
-  if (invalidDbIds.length > 0) {
-    console.error("Invalid free-exercise-db IDs found:")
-    for (const bad of invalidDbIds) {
-      const token = bad.toLowerCase().split("_")[0]
-      const suggestions = catalogJson
-        .map((c) => c.id)
-        .filter((cid) => cid.toLowerCase().includes(token))
-        .slice(0, 8)
-      console.error(`  - ${bad} (suggestions: ${suggestions.join(", ")})`)
-    }
-    process.exit(1)
-  }
-  console.log(`All ${uniqueDbIds.length} unique free-exercise-db IDs verified in exercises.json.`)
-
-  // 3. Download & compress 0.jpg and 1.jpg for every unique dbId
-  mkdirSync(EXERCISES_DIR, { recursive: true })
-  let doneCount = 0
-  await runWithConcurrency(uniqueDbIds, 6, async (dbId) => {
-    await downloadExercisePair(dbId, force)
-    doneCount += 1
-    if (doneCount % 15 === 0 || doneCount === uniqueDbIds.length) {
-      console.log(`Downloaded & compressed ${doneCount}/${uniqueDbIds.length} exercises...`)
-    }
-  })
-
-  // 4. Verify every single 0.jpg and 1.jpg exists and is > 1000 bytes
-  let totalImageBytes = 0
-  let verifiedCount = 0
-  for (const dbId of uniqueDbIds) {
-    for (const frame of [0, 1] as const) {
-      const filePath = join(EXERCISES_DIR, dbId, `${frame}.jpg`)
-      if (!existsSync(filePath)) {
-        console.error(`Missing downloaded image: ${filePath}`)
-        process.exit(1)
-      }
-      const size = statSync(filePath).size
-      if (size <= 1000) {
-        console.error(`Image too small (${size} bytes): ${filePath}`)
-        process.exit(1)
-      }
-      totalImageBytes += size
-      verifiedCount += 1
-    }
-  }
-  console.log(
-    `Verified ${verifiedCount} exercise photos (${(totalImageBytes / (1024 * 1024)).toFixed(2)} MB total).`,
-  )
-
-  // 5. Generate PNG PWA icons
+  // 3. Ensure PNG PWA icons exist (regenerate on --force)
   mkdirSync(ICONS_DIR, { recursive: true })
   const icons: Array<{ name: string; size: number }> = [
     { name: "icon-192.png", size: 192 },
@@ -372,9 +232,11 @@ async function main(): Promise<void> {
   ]
   for (const icon of icons) {
     const outPath = join(ICONS_DIR, icon.name)
-    await generateIconPng(icon.size, outPath)
+    if (force || !existsSync(outPath) || statSync(outPath).size <= 100) {
+      await generateIconPng(icon.size, outPath)
+    }
     const size = statSync(outPath).size
-    console.log(`Generated ${icon.name} (${icon.size}x${icon.size}, ${size} bytes)`)
+    console.log(`Verified ${icon.name} (${icon.size}x${icon.size}, ${size} bytes)`)
   }
 }
 

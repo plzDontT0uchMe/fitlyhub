@@ -254,7 +254,7 @@ export function buildAiCoachReport(input: BuildReportInput): string {
         }
       }
       if (w.prs.length > 0) {
-        lines.push(`- 🏆 PR: ${w.prs.join(" | ")}`)
+        lines.push(`- PR: ${w.prs.join(" | ")}`)
       }
     }
   }

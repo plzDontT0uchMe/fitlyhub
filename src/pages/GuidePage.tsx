@@ -1,23 +1,23 @@
-import { useRef } from "react"
+import {
+  IconBook,
+  IconChevronRight,
+  IconDumbbell,
+  IconFlame,
+  IconSettings,
+  IconTarget,
+} from "../components/Icons"
 import { GUIDE_CONTENT } from "../data/guide-content"
-import { downloadBackupFile, parseBackupJson } from "../db/backup"
 import { calculateNutrition } from "../domain/body-metrics"
-import type {
-  AppState,
-  ProfileConfig,
-  ProfileState,
-  SwCacheStatus,
-} from "../types/models"
+import type { ProfileConfig, ProfileState } from "../types/models"
 
 interface GuidePageProps {
-  appState: AppState
   profileCfg: ProfileConfig
   profileState: ProfileState
-  isOnline: boolean
-  swStatus: SwCacheStatus
-  onWarmCache: () => void
-  onImportState: (nextState: AppState) => void
-  onToast: (message: string) => void
+  onOpenSettings: () => void
+}
+
+function stripLeadingIndex(title: string): string {
+  return title.replace(/^\d+\.\s*/, "")
 }
 
 export function GuidePage(props: GuidePageProps) {
@@ -25,69 +25,40 @@ export function GuidePage(props: GuidePageProps) {
   const ps = props.profileState
   const content = GUIDE_CONTENT[cfg.id]
   const nutrition = calculateNutrition(cfg.id, ps.measurements, ps.nutritionOverride)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-
-  const handleExport = () => {
-    const filename = downloadBackupFile(props.appState)
-    props.onToast(`Бэкап сохранён: ${filename}`)
-  }
-
-  const handleFileChange = (ev: React.ChangeEvent<HTMLInputElement>) => {
-    const file = ev.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = typeof reader.result === "string" ? reader.result : ""
-      const res = parseBackupJson(text)
-      if (!res.ok) {
-        props.onToast(res.error)
-        return
-      }
-      props.onImportState(res.state)
-      props.onToast("Бэкап обоих профилей восстановлен")
-    }
-    reader.readAsText(file)
-    ev.target.value = ""
-  }
-
-  const cachePct =
-    props.swStatus.total > 0
-      ? Math.round((props.swStatus.cached / props.swStatus.total) * 100)
-      : 0
 
   return (
-    <section className="page active">
-      {/* 1. Diagnostics */}
-      <div className="card">
-        <div className="card-title">{content.diagnostics.title}</div>
-        <ul className="info-list">
-          {content.diagnostics.bullets.map((b, idx) => (
-            <li key={idx}>
-              <strong>{b.lead}</strong> {b.text}
-            </li>
-          ))}
-        </ul>
+    <div>
+      {/* Academy Hero Banner */}
+      <div className="page-hero">
+        <img
+          src="./art/hero-academy.webp"
+          alt=""
+          className="page-hero-bg"
+          aria-hidden="true"
+        />
+        <div className="page-hero-scrim" aria-hidden="true" />
+        <div className="page-hero-content">
+          <div className="page-hero-kicker">
+            <IconBook size={13} />
+            <span>База знаний</span>
+          </div>
+          <div className="page-hero-title">Академия и питание</div>
+          <div className="page-hero-sub">
+            {cfg.displayName} · {cfg.title}
+          </div>
+        </div>
       </div>
 
-      {/* 2. Technique */}
-      <div className="card">
-        <div className="card-title">{content.technique.title}</div>
-        <ul className="info-list">
-          {content.technique.bullets.map((b, idx) => (
-            <li key={idx}>
-              <strong>{b.lead}</strong> {b.text}
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {/* 3. Nutrition */}
+      {/* 1. Nutrition & Macros */}
       <div className="card">
         <div className="card-title">
-          <span>
-            {cfg.id === "dima"
-              ? "3. Питание и восстановление (объем + рельеф)"
-              : "3. Питание для похудения без срывов и вреда для гормонов"}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconFlame size={16} />
+            <span>
+              {cfg.id === "dima"
+                ? "Питание и КБЖУ (объём + рельеф)"
+                : "Питание и КБЖУ (мягкий дефицит)"}
+            </span>
           </span>
           {nutrition.kcalDelta !== 0 && (
             <span className="pill pill-hi">
@@ -136,112 +107,103 @@ export function GuidePage(props: GuidePageProps) {
         </ul>
       </div>
 
-      {/* 4. Weight Standards */}
-      <div className="card">
-        <div className="card-title">{content.standardsTitle}</div>
-        {content.standardsSub && <div className="card-sub">{content.standardsSub}</div>}
-        <table className="std-table">
-          <thead>
-            <tr>
-              <th>Упражнение</th>
-              <th>Старт</th>
-              <th>{content.standardsTargetHeader}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {content.standards.map((row) => (
-              <tr key={row.exercise}>
-                <td>{row.exercise}</td>
-                <td>{row.start}</td>
-                <td>{row.target}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* 5. Offline Mode & Photo Cache */}
+      {/* 2. Diagnostics */}
       <div className="card">
         <div className="card-title">
-          <span>5. Офлайн-режим и кэш фото</span>
-          <span className={`pill ${props.isOnline ? "pill-ok" : "pill-warn"}`}>
-            {props.isOnline ? "Онлайн" : "Офлайн"}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconTarget size={16} />
+            <span>{stripLeadingIndex(content.diagnostics.title)}</span>
           </span>
         </div>
-        <div className="card-sub">
-          Приложение работает в зале без интернета. Все фото упражнений кэшируются в памяти
-          телефона один раз.
-        </div>
-
-        <div className="cache-meter">
-          <div className="m-bar-head">
-            <span className="m-bar-name">Фото упражнений в кэше</span>
-            <span className="m-nums">
-              {props.swStatus.total > 0 ? (
-                <>
-                  <strong>{props.swStatus.cached}</strong> / {props.swStatus.total} ({cachePct}%)
-                </>
-              ) : (
-                "Ожидание Service Worker..."
-              )}
-            </span>
-          </div>
-          <div className="track">
-            <div className="fill-cur hi" style={{ width: `${cachePct}%` }} />
-          </div>
-        </div>
-
-        <div className="day-footer-actions" style={{ marginTop: 10 }}>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={props.swStatus.warming}
-            onClick={props.onWarmCache}
-          >
-            {props.swStatus.warming ? "⏳ Загрузка фото..." : "↻ Обновить офлайн-кэш"}
-          </button>
-        </div>
-      </div>
-
-      {/* 6. Install on iPhone & Backup */}
-      <div className="card">
-        <div className="card-title">6. Установка на iPhone и резервная копия</div>
         <ul className="info-list">
-          <li>
-            <strong>На iPhone (Safari):</strong> откройте сайт, нажмите{" "}
-            <strong>«Поделиться → На экран „Домой“»</strong> — появится отдельная иконка
-            приложения с полноэкранным режимом и офлайн-доступом в зале.
-          </li>
-          <li>
-            <strong>Прямые ссылки на профиль:</strong> для Димы используйте{" "}
-            <code>.../#dima</code>, для Жени — <code>.../#zhenya</code>. Профили полностью
-            независимы.
-          </li>
-          <li>
-            <strong>Бэкап данных:</strong> периодически сохраняйте JSON-файл — в нём лежат оба
-            профиля, вся история тренировок, календарь, замеры, свои упражнения и патчи ИИ.
-          </li>
+          {content.diagnostics.bullets.map((b, idx) => (
+            <li key={idx}>
+              <strong>{b.lead}</strong> {b.text}
+            </li>
+          ))}
         </ul>
-        <div className="day-footer-actions">
-          <button type="button" className="btn-secondary" onClick={handleExport}>
-            ⬇ Скачать бэкап (оба профиля)
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            ⬆ Загрузить бэкап
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,application/json"
-            style={{ display: "none" }}
-            onChange={handleFileChange}
-          />
+      </div>
+
+      {/* 3. Technique, Tempo & Rest */}
+      <div className="card">
+        <div className="card-title">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconBook size={16} />
+            <span>{stripLeadingIndex(content.technique.title)}</span>
+          </span>
+        </div>
+        <ul className="info-list">
+          {content.technique.bullets.map((b, idx) => (
+            <li key={idx}>
+              <strong>{b.lead}</strong> {b.text}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* 4. Weight Standards */}
+      <div className="card">
+        <div className="card-title">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconDumbbell size={16} />
+            <span>{stripLeadingIndex(content.standardsTitle)}</span>
+          </span>
+        </div>
+        {content.standardsSub && <div className="card-sub">{content.standardsSub}</div>}
+        <div className="std-table-wrap">
+          <table className="std-table">
+            <thead>
+              <tr>
+                <th>Упражнение</th>
+                <th>Старт</th>
+                <th>{content.standardsTargetHeader}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {content.standards.map((row) => (
+                <tr key={row.exercise}>
+                  <td>{row.exercise}</td>
+                  <td>{row.start}</td>
+                  <td>{row.target}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
-    </section>
+
+      {/* 5. Settings, Offline Cache & Backup Link Card */}
+      <button
+        type="button"
+        className="settings-link-card"
+        onClick={props.onOpenSettings}
+      >
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 38,
+            height: 38,
+            borderRadius: 10,
+            background: "var(--accent-soft)",
+            color: "var(--accent)",
+            flexShrink: 0,
+          }}
+        >
+          <IconSettings size={20} />
+        </span>
+        <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+          <div style={{ fontSize: 14, fontWeight: 750, color: "var(--text)" }}>
+            Настройки, офлайн-кэш и бэкап
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+            Профиль, цвета темы, офлайн-кэш анимаций и JSON-бэкап теперь в
+            Настройках
+          </div>
+        </div>
+        <IconChevronRight size={18} />
+      </button>
+    </div>
   )
 }

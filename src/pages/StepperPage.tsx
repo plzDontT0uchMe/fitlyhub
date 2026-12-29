@@ -1,4 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  IconActivity,
+  IconCheck,
+  IconClock,
+  IconClose,
+  IconFlame,
+  IconFootprints,
+  IconHeart,
+  IconLightbulb,
+  IconPause,
+  IconPlay,
+  IconRefresh,
+  IconStepper,
+  IconSun,
+  IconTarget,
+} from "../components/Icons"
 import { NumericInput } from "../components/NumericInput"
 import { playMilestoneChime, unlockTimerAudio } from "../components/RestTimerBar"
 import { todayIsoDate } from "../db/storage"
@@ -24,6 +40,7 @@ import type {
 interface StepperPageProps {
   profileCfg: ProfileConfig
   profileState: ProfileState
+  soundEnabled: boolean
   onUpdateProfile: (updater: (prev: ProfileState) => ProfileState) => void
   onToast: (message: string) => void
 }
@@ -134,8 +151,10 @@ export function StepperPage(props: StepperPageProps) {
   // Keep refs fresh for milestone chime without resetting interval on every render
   const completedMinRef = useRef(todaySummary.completedMin)
   const goalMinRef = useRef(ps.stepperGoalMin)
+  const soundEnabledRef = useRef(props.soundEnabled)
   completedMinRef.current = todaySummary.completedMin
   goalMinRef.current = ps.stepperGoalMin
+  soundEnabledRef.current = props.soundEnabled
 
   const lastChimedMinRef = useRef<number>(
     todaySummary.completedMin + getStepperElapsedSec(activeStepper, Date.now()) / 60,
@@ -219,7 +238,7 @@ export function StepperPage(props: StepperPageProps) {
         new Set([15, 30, 45, goalMinRef.current]),
       ).sort((a, b) => a - b)
       const crossed = thresholds.some((t) => prevMin < t && curMin >= t)
-      if (crossed) {
+      if (crossed && soundEnabledRef.current) {
         playMilestoneChime()
       }
       lastChimedMinRef.current = curMin
@@ -471,7 +490,7 @@ export function StepperPage(props: StepperPageProps) {
 
     if (entry.date === currentTodayIso && newTodayTotal >= ps.stepperGoalMin) {
       props.onToast(
-        `🎉 План дня по степперу закрыт! (${newTodayTotal} / ${ps.stepperGoalMin} мин)`,
+        `План дня по степперу закрыт! (${newTodayTotal} / ${ps.stepperGoalMin} мин)`,
       )
       return
     }
@@ -569,22 +588,46 @@ export function StepperPage(props: StepperPageProps) {
 
   return (
     <section className="page active">
-      {/* Cockpit Hero Card */}
-      <div className={`card stepper-hero ${goalReachedLive ? "goal-reached" : ""}`}>
-        <div className="stepper-hero-top">
-          <div>
-            <div className="stepper-hero-title">🪜 Степпер</div>
-            <div className="stepper-hero-sub">
-              Дневная цель: {ps.stepperGoalMin} мин · {cfg.displayName}
-            </div>
+      {/* Compact Hero Banner */}
+      <div className="page-hero">
+        <img
+          src="./art/hero-stepper.webp"
+          alt=""
+          className="page-hero-bg"
+          aria-hidden="true"
+        />
+        <div className="page-hero-scrim" aria-hidden="true" />
+        <div className="page-hero-content">
+          <div className="page-hero-kicker">
+            <IconStepper size={13} />
+            <span>Ежедневное кардио</span>
           </div>
-          <span
-            className={`stepper-wake-badge ${wakeLockActive ? "active" : ""}`}
-          >
-            {wakeLockActive ? "🔆 Экран не погаснет" : "⏱ Таймер идёт в фоне"}
-          </span>
+          <div className="page-hero-title">Степпер</div>
+          <div className="page-hero-sub">
+            Дневная цель: {ps.stepperGoalMin} мин · {cfg.displayName}
+          </div>
+          <div className="page-hero-footer">
+            <span
+              className={`stepper-wake-badge ${wakeLockActive ? "active" : ""}`}
+            >
+              {wakeLockActive ? (
+                <>
+                  <IconSun size={13} />
+                  <span>Экран не погаснет</span>
+                </>
+              ) : (
+                <>
+                  <IconClock size={13} />
+                  <span>Таймер идёт в фоне</span>
+                </>
+              )}
+            </span>
+          </div>
         </div>
+      </div>
 
+      {/* Cockpit Card */}
+      <div className={`card stepper-hero ${goalReachedLive ? "goal-reached" : ""}`}>
         {/* 216x216 Progress Ring */}
         <div className="stepper-ring-wrap">
           <svg
@@ -625,10 +668,20 @@ export function StepperPage(props: StepperPageProps) {
                 </div>
                 <div
                   className={`stepper-clock-rem ${goalReachedLive ? "done" : ""}`}
+                  style={
+                    goalReachedLive
+                      ? { display: "inline-flex", alignItems: "center", gap: 4 }
+                      : undefined
+                  }
                 >
-                  {goalReachedLive
-                    ? "🎉 План дня закрыт!"
-                    : `Осталось ${remainingMinLive} мин`}
+                  {goalReachedLive ? (
+                    <>
+                      <IconCheck size={13} />
+                      <span>План дня закрыт!</span>
+                    </>
+                  ) : (
+                    `Осталось ${remainingMinLive} мин`
+                  )}
                 </div>
               </>
             ) : (
@@ -640,10 +693,20 @@ export function StepperPage(props: StepperPageProps) {
                 <div className="stepper-clock-unit">мин сегодня</div>
                 <div
                   className={`stepper-clock-rem ${todaySummary.goalReached ? "done" : ""}`}
+                  style={
+                    todaySummary.goalReached
+                      ? { display: "inline-flex", alignItems: "center", gap: 4 }
+                      : undefined
+                  }
                 >
-                  {todaySummary.goalReached
-                    ? "🎉 План дня закрыт!"
-                    : `Осталось ${todaySummary.remainingMin} мин`}
+                  {todaySummary.goalReached ? (
+                    <>
+                      <IconCheck size={13} />
+                      <span>План дня закрыт!</span>
+                    </>
+                  ) : (
+                    `Осталось ${todaySummary.remainingMin} мин`
+                  )}
                 </div>
               </>
             )}
@@ -696,19 +759,52 @@ export function StepperPage(props: StepperPageProps) {
         {/* 3 Live Telemetry Cards */}
         <div className="stepper-telemetry-grid">
           <div className="stepper-tele-card">
-            <div className="stepper-tele-k">🔥 Калории</div>
+            <div
+              className="stepper-tele-k"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 4,
+              }}
+            >
+              <IconFlame size={13} />
+              <span>Калории</span>
+            </div>
             <div className="stepper-tele-v">+{liveKcal} ккал</div>
             <div className="stepper-tele-s">всего {totalTodayKcal} ккал</div>
           </div>
           <div className="stepper-tele-card">
-            <div className="stepper-tele-k">👣 Шаги</div>
+            <div
+              className="stepper-tele-k"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 4,
+              }}
+            >
+              <IconFootprints size={13} />
+              <span>Шаги</span>
+            </div>
             <div className="stepper-tele-v">~{liveSteps.toLocaleString("ru-RU")}</div>
             <div className="stepper-tele-s">
               всего {totalTodaySteps.toLocaleString("ru-RU")}
             </div>
           </div>
           <div className="stepper-tele-card">
-            <div className="stepper-tele-k">💓 Пульс-зона</div>
+            <div
+              className="stepper-tele-k"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 4,
+              }}
+            >
+              <IconHeart size={13} />
+              <span>Пульс-зона</span>
+            </div>
             <div className="stepper-tele-v">{paceMeta.bpmRange}</div>
             <div className="stepper-tele-s">жиросжигание</div>
           </div>
@@ -716,8 +812,12 @@ export function StepperPage(props: StepperPageProps) {
 
         {/* Technique Cue Banner */}
         <div className="stepper-cue-banner">
-          <span className="stepper-cue-ico" aria-hidden="true">
-            💡
+          <span
+            className="stepper-cue-ico"
+            aria-hidden="true"
+            style={{ display: "inline-flex", alignItems: "center", marginTop: 1 }}
+          >
+            <IconLightbulb size={16} />
           </span>
           <span>{milestoneCue}</span>
         </div>
@@ -729,8 +829,15 @@ export function StepperPage(props: StepperPageProps) {
               type="button"
               className="btn-primary stepper-btn-main"
               onClick={handleStartSession}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+              }}
             >
-              ▶ Начать шагать (план {ps.stepperGoalMin} мин)
+              <IconPlay size={16} />
+              <span>Начать шагать (план {ps.stepperGoalMin} мин)</span>
             </button>
           )}
 
@@ -740,15 +847,29 @@ export function StepperPage(props: StepperPageProps) {
                 type="button"
                 className="btn-secondary stepper-btn-lg"
                 onClick={handlePauseSession}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
               >
-                ⏸ Пауза
+                <IconPause size={16} />
+                <span>Пауза</span>
               </button>
               <button
                 type="button"
                 className="btn-primary stepper-btn-lg stepper-btn-finish"
                 onClick={handleOpenSaveModal}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
               >
-                ✅ Завершить и сохранить
+                <IconCheck size={16} />
+                <span>Завершить и сохранить</span>
               </button>
             </div>
           )}
@@ -760,23 +881,44 @@ export function StepperPage(props: StepperPageProps) {
                   type="button"
                   className="btn-primary stepper-btn-lg"
                   onClick={handleResumeSession}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
                 >
-                  ▶ Продолжить
+                  <IconPlay size={16} />
+                  <span>Продолжить</span>
                 </button>
                 <button
                   type="button"
                   className="btn-primary stepper-btn-lg stepper-btn-finish"
                   onClick={handleOpenSaveModal}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
                 >
-                  ✅ Сохранить ({pausedSessionMin} мин)
+                  <IconCheck size={16} />
+                  <span>Сохранить ({pausedSessionMin} мин)</span>
                 </button>
               </div>
               <button
                 type="button"
                 className="btn-secondary stepper-btn-reset"
                 onClick={handleRequestReset}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
               >
-                ↺ Сбросить сессию
+                <IconRefresh size={15} />
+                <span>Сбросить сессию</span>
               </button>
             </>
           )}
@@ -830,8 +972,12 @@ export function StepperPage(props: StepperPageProps) {
               <span className="stepper-week-min">
                 {day.minutes > 0 ? `${day.minutes}м` : "—"}
               </span>
-              <span className="stepper-week-check" aria-hidden="true">
-                {day.goalReached ? "✓" : ""}
+              <span
+                className="stepper-week-check"
+                aria-hidden="true"
+                style={{ display: "inline-flex", alignItems: "center" }}
+              >
+                {day.goalReached ? <IconCheck size={12} /> : null}
               </span>
             </div>
           ))}
@@ -841,7 +987,13 @@ export function StepperPage(props: StepperPageProps) {
       {/* Streak & Monthly KPIs */}
       <div className="stepper-kpi-grid">
         <div className="kpi-card">
-          <div className="kpi-k">🔥 Серия (цель)</div>
+          <div
+            className="kpi-k"
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
+            <IconFlame size={12} />
+            <span>Серия (цель)</span>
+          </div>
           <div className="kpi-v">{streaks.goalStreak} дн.</div>
           <div className="kpi-s">
             активная: <strong>{streaks.activeStreak} дн.</strong>
@@ -866,7 +1018,10 @@ export function StepperPage(props: StepperPageProps) {
       {/* Daily Goal Selector */}
       <div className="card">
         <div className="card-title">
-          <span>🎯 Дневная норма</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconTarget size={16} />
+            <span>Дневная норма</span>
+          </span>
           <span className="pill pill-muted">{ps.stepperGoalMin} мин/день</span>
         </div>
         <div className="stepper-goal-pills">
@@ -886,7 +1041,12 @@ export function StepperPage(props: StepperPageProps) {
 
       {/* Manual Quick-Log Card */}
       <div className="card">
-        <div className="card-title">⚡ Быстрая запись (без таймера)</div>
+        <div className="card-title">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconActivity size={16} />
+            <span>Быстрая запись (без таймера)</span>
+          </span>
+        </div>
         <div className="card-sub">
           Если отшагал(а) без открытого экрана — добавь время в 1 касание:
         </div>
@@ -961,7 +1121,10 @@ export function StepperPage(props: StepperPageProps) {
       {/* Today's Stepper Sessions */}
       <div className="card">
         <div className="card-title">
-          <span>📋 Сессии за сегодня</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <IconStepper size={16} />
+            <span>Сессии за сегодня</span>
+          </span>
           <span className="pill pill-muted">
             {todaySummary.completedMin} мин · {todaySessions.length} шт.
           </span>
@@ -993,8 +1156,13 @@ export function StepperPage(props: StepperPageProps) {
                   className="btn-inline danger"
                   aria-label="Удалить сессию"
                   onClick={() => handleDeleteSession(act.id)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
                 >
-                  ✕
+                  <IconClose size={14} />
                 </button>
               </div>
             ))}
@@ -1028,8 +1196,13 @@ export function StepperPage(props: StepperPageProps) {
                 className="close-btn"
                 aria-label="Закрыть"
                 onClick={() => setSaveModalOpen(false)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
               >
-                ✕
+                <IconClose size={16} />
               </button>
             </div>
 
@@ -1093,8 +1266,15 @@ export function StepperPage(props: StepperPageProps) {
                 type="button"
                 className="btn-primary"
                 onClick={handleConfirmSaveSession}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
               >
-                ✅ Сохранить в дневник
+                <IconCheck size={16} />
+                <span>Сохранить в дневник</span>
               </button>
               <button
                 type="button"
