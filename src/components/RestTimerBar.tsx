@@ -33,7 +33,7 @@ function getSharedAudioContext(): AudioContext | null {
 export function unlockTimerAudio(): void {
   try {
     const ctx = getSharedAudioContext()
-    if (ctx && ctx.state === "suspended") {
+    if (ctx && ctx.state !== "running") {
       void ctx.resume()
     }
   } catch {
@@ -45,7 +45,7 @@ export function playMilestoneChime(): void {
   try {
     const ctx = getSharedAudioContext()
     if (!ctx) return
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running") {
       void ctx.resume()
     }
     const notes: Array<{ freq: number; offset: number; duration: number }> = [
@@ -83,7 +83,7 @@ function playFinishBeep(): void {
   try {
     const ctx = getSharedAudioContext()
     if (!ctx) return
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running") {
       void ctx.resume()
     }
     for (const offset of [0, 0.22]) {

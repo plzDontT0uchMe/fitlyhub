@@ -51,7 +51,8 @@ export function StepperPage(props: StepperPageProps) {
   const isRunning = activeStepper?.status === "running"
   const isPaused = activeStepper?.status === "paused"
 
-  const today = todayIsoDate()
+  const [today, setToday] = useState(() => todayIsoDate())
+  const prevTodayRef = useRef(today)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [idlePace, setIdlePace] = useState<StepperPace>("normal")
   const [cadenceFoot, setCadenceFoot] = useState<"L" | "R">("L")
@@ -158,6 +159,35 @@ export function StepperPage(props: StepperPageProps) {
     setConfirmResetOpen(false)
   }, [cfg.id])
 
+  // Refresh local calendar date on wake / focus so overnight PWA rolls over at midnight
+  useEffect(() => {
+    const refreshToday = () => {
+      setToday((prev) => {
+        const next = todayIsoDate()
+        return prev === next ? prev : next
+      })
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshToday()
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("focus", refreshToday)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("focus", refreshToday)
+    }
+  }, [])
+
+  // Roll quickDate forward on midnight rollover without overwriting manual backdates
+  useEffect(() => {
+    if (today === prevTodayRef.current) return
+    const prevToday = prevTodayRef.current
+    prevTodayRef.current = today
+    setQuickDate((prev) => (prev === prevToday ? today : prev))
+  }, [today])
+
   // Live 1s timer tick + 15m milestone chime while running
   useEffect(() => {
     if (!activeStepper || activeStepper.status !== "running") return
@@ -166,6 +196,10 @@ export function StepperPage(props: StepperPageProps) {
     const syncNow = () => {
       const now = Date.now()
       setNowMs(now)
+      setToday((prev) => {
+        const next = todayIsoDate()
+        return prev === next ? prev : next
+      })
       const curMin =
         completedMinRef.current + getStepperElapsedSec(sessionSnapshot, now) / 60
 
@@ -221,6 +255,7 @@ export function StepperPage(props: StepperPageProps) {
 
     const wakeLockApi = navigator.wakeLock
     let cancelled = false
+    let requesting = false
     let sentinel: WakeLockSentinel | null = null
 
     const handleRelease = () => {
@@ -230,7 +265,8 @@ export function StepperPage(props: StepperPageProps) {
     }
 
     const requestLock = async () => {
-      if (cancelled || document.visibilityState !== "visible") return
+      if (requesting || cancelled || document.visibilityState !== "visible") return
+      requesting = true
       try {
         const lock = await wakeLockApi.request("screen")
         if (cancelled) {
@@ -244,6 +280,8 @@ export function StepperPage(props: StepperPageProps) {
         if (!cancelled) {
           setWakeLockActive(false)
         }
+      } finally {
+        requesting = false
       }
     }
 
@@ -620,6 +658,7 @@ export function StepperPage(props: StepperPageProps) {
               <button
                 key={pace}
                 type="button"
+                aria-pressed={activePace === pace}
                 className={`stepper-pace-btn ${activePace === pace ? "active" : ""}`}
                 onClick={() => handleSelectPace(pace)}
               >
@@ -835,6 +874,7 @@ export function StepperPage(props: StepperPageProps) {
             <button
               key={mins}
               type="button"
+              aria-pressed={ps.stepperGoalMin === mins}
               className={`stepper-goal-pill ${ps.stepperGoalMin === mins ? "active" : ""}`}
               onClick={() => handleUpdateGoal(mins)}
             >

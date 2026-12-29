@@ -236,6 +236,9 @@ export function App() {
   }
 
   const handleSelectTab = (tab: TabId) => {
+    if (activeStepper?.status === "running" || restTimer !== null) {
+      unlockTimerAudio()
+    }
     setActiveTab(tab)
     window.scrollTo(0, 0)
   }
